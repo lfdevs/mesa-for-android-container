@@ -498,6 +498,8 @@ struct fd_dev_info {
       uint32_t max_texel_buffer_range_elements;
       uint32_t max_storage_buffer_range_bytes;
 
+      bool has_fdm_offset_gmem_clamping_disable;
+
       /* There seems to be a HW bug where a dummy prefetch sam.s2en always
        * reads its src2 from fiber 0. This may cause faults when fiber 0 is a
        * helper and helpers are disabled. We work around this by keeping
