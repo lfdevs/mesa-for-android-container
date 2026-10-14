@@ -1347,8 +1347,9 @@ by a particular renderpass/blit.
 	</reg32>
 
 	<bitset name="a8xx_bin_size" inline="yes">
-		<bitfield name="BINW" low="0" high="9" shr="5" type="uint"/>
-		<bitfield name="BINH" low="16" high="26" shr="4" type="uint"/>
+		<bitfield name="BINW"          low="0"  high="9"  shr="5" type="uint"/>
+		<bitfield name="BINH"          low="16" high="26" shr="4" type="uint"/>
+		<bitfield name="FDM_OFFSET_EN" low="31" high="31" type="boolean"/>
 	</bitset>
 
 	<reg32 offset="0x0c02" name="VSC_BIN_SIZE" type="a8xx_bin_size" usage="cmd" variants="A8XX"/>
