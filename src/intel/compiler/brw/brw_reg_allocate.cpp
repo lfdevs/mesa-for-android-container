@@ -1548,6 +1548,19 @@ brw_reg_alloc::spill_reg(unsigned spill_reg)
     */
    int ip = 0;
    foreach_block_and_inst (block, brw_inst, inst, fs->cfg) {
+      /* Instructions that don't access the spilled VGRF need no fills or
+       * spills.
+       */
+      bool uses_reg = inst->dst.file == VGRF && inst->dst.nr == spill_reg;
+      for (unsigned i = 0; i < inst->sources && !uses_reg; i++)
+         uses_reg = inst->src[i].file == VGRF && inst->src[i].nr == spill_reg;
+
+      if (!uses_reg) {
+         if (!_mesa_set_search(spill_insts, inst))
+            ip++;
+         continue;
+      }
+
       const brw_builder ibld = brw_builder(inst);
       brw_exec_node *before = inst->prev;
       brw_exec_node *after = inst->next;
