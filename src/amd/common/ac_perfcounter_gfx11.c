@@ -763,7 +763,7 @@ static struct ac_pc_block_base gfx11_GCEA = {
    .gpu_block = GCEA,
    .name = "GCEA",
    .distribution = AC_PC_GLOBAL_BLOCK,
-   .num_counters = 3,
+   .num_counters = 1,
 
    .select0 = gfx11_GCEA_select0,
    .select1 = gfx11_GCEA_select1,
@@ -861,7 +861,7 @@ static struct ac_pc_block_base gfx11_MCVML2 = {
    .gpu_block = MCVML2,
    .name = "MCVML2",
    .distribution = AC_PC_GLOBAL_BLOCK,
-   .num_counters = 10,
+   .num_counters = 2,
 
    .select0 = gfx11_MCVML2_select0,
    .select1 = gfx11_MCVML2_select1,
@@ -909,7 +909,7 @@ static struct ac_pc_block_base gfx11_GUS = {
    .gpu_block = GUS,
    .name = "GUS",
    .distribution = AC_PC_GLOBAL_BLOCK,
-   .num_counters = 3,
+   .num_counters = 1,
 
    .select0 = gfx11_GUS_select0,
    .select1 = gfx11_GUS_select1,

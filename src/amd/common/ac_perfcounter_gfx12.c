@@ -794,7 +794,7 @@ static struct ac_pc_block_base gfx12_MCVML2 = {
    .gpu_block = MCVML2,
    .name = "MCVML2",
    .distribution = AC_PC_GLOBAL_BLOCK,
-   .num_counters = 10,
+   .num_counters = 2,
 
    .select0 = gfx12_MCVML2_select0,
    .select1 = gfx12_MCVML2_select1,
