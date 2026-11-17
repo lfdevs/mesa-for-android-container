@@ -325,25 +325,25 @@ radv_query_perfcounter_descs(struct radv_physical_device *pdev, uint32_t *count,
    }
 
    if (pdev->info.gfx_level >= GFX11) {
-      ADD_PC(RADV_PC_OP_REVERSE_RATIO, BYTES, "L0 cache hit ratio", "Memory", "Hit ratio of L0 cache",
+      ADD_PC(RADV_PC_OP_REVERSE_RATIO, PERCENTAGE, "L0 cache hit ratio", "Memory", "Hit ratio of L0 cache",
              L0_CACHE_HIT_RATIO, TCP_PERF_SEL_REQ_MISS_GFX11, TCP_PERF_SEL_REQ_GFX10);
    } else {
-      ADD_PC(RADV_PC_OP_REVERSE_RATIO, BYTES, "L0 cache hit ratio", "Memory", "Hit ratio of L0 cache",
+      ADD_PC(RADV_PC_OP_REVERSE_RATIO, PERCENTAGE, "L0 cache hit ratio", "Memory", "Hit ratio of L0 cache",
              L0_CACHE_HIT_RATIO, TCP_PERF_SEL_REQ_MISS_GFX10, TCP_PERF_SEL_REQ_GFX10);
    }
 
    if (pdev->info.gfx_level < GFX12)
-      ADD_PC(RADV_PC_OP_REVERSE_RATIO, BYTES, "L1 cache hit ratio", "Memory", "Hit ratio of L1 cache",
+      ADD_PC(RADV_PC_OP_REVERSE_RATIO, PERCENTAGE, "L1 cache hit ratio", "Memory", "Hit ratio of L1 cache",
              L1_CACHE_HIT_RATIO, GL1C_PERF_SEL_REQ_MISS, GL1C_PERF_SEL_REQ);
 
    if (pdev->info.gfx_level >= GFX12) {
-      ADD_PC(RADV_PC_OP_REVERSE_RATIO, BYTES, "L2 cache hit ratio", "Memory", "Hit ratio of L2 cache",
+      ADD_PC(RADV_PC_OP_REVERSE_RATIO, PERCENTAGE, "L2 cache hit ratio", "Memory", "Hit ratio of L2 cache",
              L2_CACHE_HIT_RATIO, GL2C_PERF_SEL_MISS_GFX12, GL2C_PERF_SEL_REQ);
    } else if (pdev->info.gfx_level >= GFX10_3) {
-      ADD_PC(RADV_PC_OP_REVERSE_RATIO, BYTES, "L2 cache hit ratio", "Memory", "Hit ratio of L2 cache",
+      ADD_PC(RADV_PC_OP_REVERSE_RATIO, PERCENTAGE, "L2 cache hit ratio", "Memory", "Hit ratio of L2 cache",
              L2_CACHE_HIT_RATIO, GL2C_PERF_SEL_MISS_GFX103, GL2C_PERF_SEL_REQ);
    } else {
-      ADD_PC(RADV_PC_OP_REVERSE_RATIO, BYTES, "L2 cache hit ratio", "Memory", "Hit ratio of L2 cache",
+      ADD_PC(RADV_PC_OP_REVERSE_RATIO, PERCENTAGE, "L2 cache hit ratio", "Memory", "Hit ratio of L2 cache",
              L2_CACHE_HIT_RATIO, GL2C_PERF_SEL_MISS_GFX101, GL2C_PERF_SEL_REQ);
    }
 }
