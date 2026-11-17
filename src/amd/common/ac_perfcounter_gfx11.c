@@ -778,30 +778,24 @@ static struct ac_pc_block_base gfx11_GCEA = {
    .spm_block_select = AC_SPM_GLOBAL_BLOCK_GCEA,
 };
 
-/* SQ_WQP */
+/* SQ_WGP has 16 select registers but only 8 32-bit counters, and counter N
+ * accumulates the event chosen by select 2N. The odd selects only feed SPM.
+ */
 static unsigned gfx11_SQ_WGP_select0[] = {
    R_036700_SQ_PERFCOUNTER0_SELECT,
-   R_036704_SQ_PERFCOUNTER1_SELECT,
    R_036708_SQ_PERFCOUNTER2_SELECT,
-   R_03670C_SQ_PERFCOUNTER3_SELECT,
    R_036710_SQ_PERFCOUNTER4_SELECT,
-   R_036714_SQ_PERFCOUNTER5_SELECT,
    R_036718_SQ_PERFCOUNTER6_SELECT,
-   R_03671C_SQ_PERFCOUNTER7_SELECT,
    R_036720_SQ_PERFCOUNTER8_SELECT,
-   R_036724_SQ_PERFCOUNTER9_SELECT,
    R_036728_SQ_PERFCOUNTER10_SELECT,
-   R_03672C_SQ_PERFCOUNTER11_SELECT,
    R_036730_SQ_PERFCOUNTER12_SELECT,
-   R_036734_SQ_PERFCOUNTER13_SELECT,
    R_036738_SQ_PERFCOUNTER14_SELECT,
-   R_03673C_SQ_PERFCOUNTER15_SELECT,
 };
 static struct ac_pc_block_base gfx11_SQ_WGP = {
    .gpu_block = SQ_WGP,
    .name = "SQ_WGP",
    .distribution = AC_PC_PER_SHADER_ARRAY,
-   .num_counters = 16,
+   .num_counters = 8,
    .flags = AC_PC_BLOCK_SE | AC_PC_BLOCK_SHADER,
 
    .select0 = gfx11_SQ_WGP_select0,
