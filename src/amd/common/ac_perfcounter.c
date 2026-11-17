@@ -908,14 +908,20 @@ ac_pc_emit_shaders(enum amd_gfx_level gfx_level, struct ac_cmdbuf *cs, unsigned 
    ac_cmdbuf_end();
 }
 
-void ac_pc_emit_instance(struct ac_cmdbuf *cs, int se, int instance)
+void ac_pc_emit_instance(struct ac_cmdbuf *cs, int se, int sa, int instance)
 {
-   unsigned value = S_030800_SH_BROADCAST_WRITES(1);
+   unsigned value = 0;
 
    if (se >= 0) {
       value |= S_030800_SE_INDEX(se);
    } else {
       value |= S_030800_SE_BROADCAST_WRITES(1);
+   }
+
+   if (sa >= 0) {
+      value |= S_030800_SH_INDEX(sa);
+   } else {
+      value |= S_030800_SH_BROADCAST_WRITES(1);
    }
 
    if (instance >= 0) {

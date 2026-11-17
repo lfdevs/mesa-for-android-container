@@ -200,7 +200,7 @@ static void si_pc_query_resume(struct si_context *sctx, struct si_query *squery)
       if (group->se != current_se || group->instance != current_instance) {
          current_se = group->se;
          current_instance = group->instance;
-         ac_pc_emit_instance(&sctx->gfx_cs.current, group->se, group->instance);
+         ac_pc_emit_instance(&sctx->gfx_cs.current, group->se, -1, group->instance);
       }
 
       ac_pc_emit_select(sctx->screen->info.gfx_level, sctx->is_gfx_queue ? AMD_IP_GFX : AMD_IP_COMPUTE,
@@ -208,7 +208,7 @@ static void si_pc_query_resume(struct si_context *sctx, struct si_query *squery)
    }
 
    if (current_se != -1 || current_instance != -1)
-      ac_pc_emit_instance(&sctx->gfx_cs.current, -1, -1);
+      ac_pc_emit_instance(&sctx->gfx_cs.current, -1, -1, -1);
 
    uint64_t va = query->buffer.buf->gpu_address + query->buffer.results_end;
    si_pc_emit_start(sctx, query->buffer.buf, va);
@@ -240,14 +240,14 @@ static void si_pc_query_suspend(struct si_context *sctx, struct si_query *squery
          unsigned instance = group->instance >= 0 ? group->instance : 0;
 
          do {
-            ac_pc_emit_instance(&sctx->gfx_cs.current, se, instance);
+            ac_pc_emit_instance(&sctx->gfx_cs.current, se, -1, instance);
             si_pc_emit_read(sctx, block, group->num_counters, va);
             va += sizeof(uint64_t) * group->num_counters;
          } while (group->instance < 0 && ++instance < block->num_scoped_instances);
       } while (++se < se_end);
    }
 
-   ac_pc_emit_instance(&sctx->gfx_cs.current, -1, -1);
+   ac_pc_emit_instance(&sctx->gfx_cs.current, -1, -1, -1);
 
    ac_emit_cp_inhibit_clockgating(&sctx->gfx_cs.current, sctx->gfx_level, false);
 }

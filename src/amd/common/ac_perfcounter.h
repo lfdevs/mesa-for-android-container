@@ -235,7 +235,10 @@ ac_gfx10_get_perfcounters(uint32_t *num_blocks);
 void
 ac_pc_emit_shaders(enum amd_gfx_level gfx_level, struct ac_cmdbuf *cs, unsigned shaders);
 
-void ac_pc_emit_instance(struct ac_cmdbuf *cs, int se, int instance);
+/* Select the SE, SA and instance that subsequent perf counter register
+ * accesses apply to. A negative index broadcasts writes to all of them.
+ */
+void ac_pc_emit_instance(struct ac_cmdbuf *cs, int se, int sa, int instance);
 
 void
 ac_pc_emit_select(enum amd_gfx_level gfx_level, enum amd_ip_type hw_ip,
