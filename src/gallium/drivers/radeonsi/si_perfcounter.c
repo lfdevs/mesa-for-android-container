@@ -130,8 +130,15 @@ static void si_pc_emit_read(struct si_context *sctx, struct ac_pc_block *block, 
          if (regs->counters)
             reg = regs->counters[idx];
 
-         ac_emit_cp_copy_data(&cs->current, COPY_DATA_PERF, COPY_DATA_DST_MEM,
-                              reg >> 2, va, AC_CP_COPY_DATA_COUNT_SEL, false);
+         if (regs->counters_hi) {
+            ac_emit_cp_copy_data(&cs->current, COPY_DATA_PERF, COPY_DATA_DST_MEM,
+                                 reg >> 2, va, 0, false);
+            ac_emit_cp_copy_data(&cs->current, COPY_DATA_PERF, COPY_DATA_DST_MEM,
+                                 regs->counters_hi[idx] >> 2, va + 4, 0, false);
+         } else {
+            ac_emit_cp_copy_data(&cs->current, COPY_DATA_PERF, COPY_DATA_DST_MEM,
+                                 reg >> 2, va, AC_CP_COPY_DATA_COUNT_SEL, false);
+         }
          va += sizeof(uint64_t);
          reg += reg_delta;
       }
@@ -460,7 +467,7 @@ struct pipe_query *si_create_batch_query(struct pipe_context *ctx, unsigned num_
       query->result_size += sizeof(uint64_t) * instances * group->num_counters;
       i += instances * group->num_counters;
 
-      read_dw = 6 * group->num_counters;
+      read_dw = (block->b->b->counters_hi ? 12 : 6) * group->num_counters;
       query->b.num_cs_dw_suspend += instances * read_dw;
       query->b.num_cs_dw_suspend += instances * pc->num_instance_cs_dwords;
    }

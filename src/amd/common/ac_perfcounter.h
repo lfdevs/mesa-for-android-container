@@ -121,6 +121,10 @@ struct ac_pc_block_base {
    unsigned *select0;
    unsigned counter0_lo;
    unsigned *counters;
+   /* The high halves of the counters, for blocks where they don't directly
+    * follow the low halves.
+    */
+   unsigned *counters_hi;
 
    /* Config style */
    unsigned cfg_cntl;

@@ -847,6 +847,15 @@ static unsigned gfx11_MCVML2_select1[] = {
    R_037488_GCVML2_PERFCOUNTER2_0_SELECT1,
    R_03748C_GCVML2_PERFCOUNTER2_1_SELECT1,
 };
+/* The two LO registers come before the two HI registers. */
+static unsigned gfx11_MCVML2_counters[] = {
+   R_035380_GCVML2_PERFCOUNTER2_0_LO,
+   R_035384_GCVML2_PERFCOUNTER2_1_LO,
+};
+static unsigned gfx11_MCVML2_counters_hi[] = {
+   R_035388_GCVML2_PERFCOUNTER2_0_HI,
+   R_03538C_GCVML2_PERFCOUNTER2_1_HI,
+};
 static unsigned gfx11_MCVML2_cfg[] = {
    R_0374C0_GCMC_VM_L2_PERFCOUNTER0_CFG,
    R_0374C4_GCMC_VM_L2_PERFCOUNTER1_CFG,
@@ -866,6 +875,8 @@ static struct ac_pc_block_base gfx11_MCVML2 = {
    .select0 = gfx11_MCVML2_select0,
    .select1 = gfx11_MCVML2_select1,
    .counter0_lo = R_035380_GCVML2_PERFCOUNTER2_0_LO,
+   .counters = gfx11_MCVML2_counters,
+   .counters_hi = gfx11_MCVML2_counters_hi,
 
    .cfg_cntl = R_0374E0_GCMC_VM_L2_PERFCOUNTER_RSLT_CNTL,
    .cfg_regs = gfx11_MCVML2_cfg,

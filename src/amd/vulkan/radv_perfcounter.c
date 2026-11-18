@@ -529,19 +529,21 @@ radv_pc_emit_block_instance_read(struct radv_cmd_buffer *cmd_buffer, struct ac_p
    const struct radv_physical_device *pdev = radv_device_physical(device);
    struct ac_pc_block_base *regs = block->b->b;
    struct radv_cmd_stream *cs = cmd_buffer->cs;
-   unsigned reg = regs->counter0_lo;
-   unsigned reg_delta = 8;
 
    assert(regs->select0);
    for (unsigned idx = 0; idx < count; ++idx) {
-      if (regs->counters)
-         reg = regs->counters[idx];
+      unsigned lo = regs->counters ? regs->counters[idx] : regs->counter0_lo + idx * 8;
 
-      ac_emit_cp_copy_data(cs->b, COPY_DATA_PERF, COPY_DATA_TC_L2, reg >> 2, va,
-                           AC_CP_COPY_DATA_WR_CONFIRM | AC_CP_COPY_DATA_COUNT_SEL, false);
+      if (regs->counters_hi) {
+         ac_emit_cp_copy_data(cs->b, COPY_DATA_PERF, COPY_DATA_TC_L2, lo >> 2, va, AC_CP_COPY_DATA_WR_CONFIRM, false);
+         ac_emit_cp_copy_data(cs->b, COPY_DATA_PERF, COPY_DATA_TC_L2, regs->counters_hi[idx] >> 2, va + 4,
+                              AC_CP_COPY_DATA_WR_CONFIRM, false);
+      } else {
+         ac_emit_cp_copy_data(cs->b, COPY_DATA_PERF, COPY_DATA_TC_L2, lo >> 2, va,
+                              AC_CP_COPY_DATA_WR_CONFIRM | AC_CP_COPY_DATA_COUNT_SEL, false);
+      }
 
       va += sizeof(uint64_t) * 2 * radv_pc_get_num_scoped_instances(pdev, block);
-      reg += reg_delta;
    }
 }
 
