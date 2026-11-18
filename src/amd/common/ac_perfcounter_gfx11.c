@@ -970,6 +970,7 @@ static struct ac_pc_block_base gfx11_GESE = {
    .name = "GESE",
    .distribution = AC_PC_PER_SHADER_ENGINE,
    .num_counters = 4,
+   .flags = AC_PC_BLOCK_SE,
 
    .select0 = gfx11_GESE_select0,
    .select1 = gfx11_GESE_select1,
