@@ -908,6 +908,36 @@ ac_pc_emit_shaders(enum amd_gfx_level gfx_level, struct ac_cmdbuf *cs, unsigned 
    ac_cmdbuf_end();
 }
 
+/* Return the GRBM_GFX_INDEX.INSTANCE_INDEX value of a local instance (in the
+ * range [0, num_scoped_instances)) of a block.
+ */
+unsigned
+ac_pc_get_instance_index(const struct radeon_info *info,
+                         const struct ac_pc_block *block,
+                         unsigned instance)
+{
+   if (info->gfx_level < GFX11)
+      return instance;
+
+   /* The instances of the blocks that live in a WGP are addressed by WGP:
+    * bits [4:2] select the WGP within the shader array, and for TA, TD and
+    * TCP bits [1:0] select the CU within the WGP. Reading SQ_WGP through any
+    * of its four low-bit values returns the same counters. This was measured
+    * on GFX11.5, and issue 16710 shows the same SQ_WGP encoding on GFX11.
+    * GFX12 has the same WGP layout but is untested.
+    */
+   switch (block->b->b->gpu_block) {
+   case TA:
+   case TD:
+   case TCP:
+      return ((instance / 2) << 2) | (instance % 2);
+   case SQ_WGP:
+      return instance << 2;
+   default:
+      return instance;
+   }
+}
+
 void ac_pc_emit_instance(struct ac_cmdbuf *cs, int se, int sa, int instance)
 {
    unsigned value = 0;
