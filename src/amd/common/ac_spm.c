@@ -796,18 +796,23 @@ bool ac_init_spm(const struct radeon_info *info,
          DIV_ROUND_UP(num_odd_counters, AC_SPM_NUM_COUNTER_PER_MUXSEL);
       unsigned num_lines = (even_lines > odd_lines) ? (2 * even_lines - 1) : (2 * odd_lines);
 
-      spm->muxsel_lines[s] = CALLOC(num_lines, sizeof(*spm->muxsel_lines[s]));
-      if (!spm->muxsel_lines[s])
-         return false;
       spm->num_muxsel_lines[s] = num_lines;
    }
 
-   /* Compute the maximum number of muxsel lines among all SEs. On GFX11,
-    * there is only one SE segment size value and the highest value is used.
-    */
+   /* Compute the maximum number of muxsel lines among all SEs. */
    for (unsigned s = 0; s < AC_SPM_SEGMENT_TYPE_GLOBAL; s++) {
       spm->max_se_muxsel_lines =
          MAX2(spm->num_muxsel_lines[s], spm->max_se_muxsel_lines);
+   }
+
+   for (unsigned s = 0; s < AC_SPM_SEGMENT_TYPE_COUNT; s++) {
+      /* On GFX11+ the RLC writes max_se_muxsel_lines lines for every SE. */
+      if (info->gfx_level >= GFX11 && s < info->num_se)
+         spm->num_muxsel_lines[s] = spm->max_se_muxsel_lines;
+
+      spm->muxsel_lines[s] = CALLOC(spm->num_muxsel_lines[s], sizeof(*spm->muxsel_lines[s]));
+      if (!spm->muxsel_lines[s])
+         return false;
    }
 
    /* RLC uses the following order: Global, SE0, SE1, SE2, SE3, SE4, SE5. */
