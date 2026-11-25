@@ -376,10 +376,11 @@ ac_spm_init_muxsel(const struct radeon_info *info,
 }
 
 static uint32_t
-ac_spm_init_grbm_gfx_index(const struct ac_pc_block *block,
+ac_spm_init_grbm_gfx_index(const struct radeon_info *info,
+                           const struct ac_pc_block *block,
                            const struct ac_spm_instance_mapping *mapping)
 {
-   uint32_t instance = mapping->instance_index;
+   uint32_t instance = ac_pc_get_instance_index(info, block, mapping->instance_index);
    uint32_t grbm_gfx_index = 0;
 
    grbm_gfx_index |= S_030800_SE_INDEX(mapping->se_index) |
@@ -401,35 +402,14 @@ ac_spm_init_grbm_gfx_index(const struct ac_pc_block *block,
       UNREACHABLE("Invalid perf block distribution mode.");
    }
 
-   if (block->b->b->gpu_block == SQ_WGP) {
-      union {
-         struct {
-            uint32_t block_index : 2; /* Block index withing WGP */
-            uint32_t wgp_index : 3;
-            uint32_t is_below_spi : 1; /* 0: lower WGP numbers, 1: higher WGP numbers */
-            uint32_t reserved : 26;
-         };
-
-         uint32_t value;
-      } instance_index = {0};
-
-      const uint32_t num_wgp_above_spi = 4;
-      const bool is_below_spi = mapping->instance_index >= num_wgp_above_spi;
-
-      instance_index.wgp_index =
-         is_below_spi ? (mapping->instance_index - num_wgp_above_spi) : mapping->instance_index;
-      instance_index.is_below_spi = is_below_spi;
-
-      instance = instance_index.value;
-   }
-
    grbm_gfx_index |= S_030800_INSTANCE_INDEX(instance);
 
    return grbm_gfx_index;
 }
 
 static bool
-ac_spm_map_counter(struct ac_spm *spm, struct ac_spm_block_select *block_sel,
+ac_spm_map_counter(const struct radeon_info *info, struct ac_spm *spm,
+                   struct ac_spm_block_select *block_sel,
                    struct ac_spm_counter_info *counter,
                    const struct ac_spm_instance_mapping *mapping,
                    uint32_t *spm_wire)
@@ -439,7 +419,7 @@ ac_spm_map_counter(struct ac_spm *spm, struct ac_spm_block_select *block_sel,
    if (block_sel->b->b->b->gpu_block == SQ_WGP) {
       if (!spm->sq_wgp[instance].grbm_gfx_index) {
          spm->sq_wgp[instance].grbm_gfx_index =
-            ac_spm_init_grbm_gfx_index(block_sel->b, mapping);
+            ac_spm_init_grbm_gfx_index(info, block_sel->b, mapping);
       }
 
       for (unsigned i = 0; i < ARRAY_SIZE(spm->sq_wgp[instance].counters); i++) {
@@ -493,7 +473,7 @@ ac_spm_map_counter(struct ac_spm *spm, struct ac_spm_block_select *block_sel,
 
       if (!block_instance->grbm_gfx_index) {
          block_instance->grbm_gfx_index =
-            ac_spm_init_grbm_gfx_index(block_sel->b, mapping);
+            ac_spm_init_grbm_gfx_index(info, block_sel->b, mapping);
       }
 
       for (unsigned i = 0; i < block_instance->num_counters; i++) {
@@ -600,7 +580,7 @@ ac_spm_add_counter(const struct radeon_info *info,
    }
 
    /* Map the counter to the select block. */
-   if (!ac_spm_map_counter(spm, block_sel, counter, &instance_mapping, &spm_wire)) {
+   if (!ac_spm_map_counter(info, spm, block_sel, counter, &instance_mapping, &spm_wire)) {
       fprintf(stderr, "ac/spm: No free slots available!\n");
       return false;
    }
