@@ -363,10 +363,20 @@ ac_spm_init_muxsel(const struct radeon_info *info,
    union ac_spm_muxsel *muxsel = &counter->muxsel;
 
    if (info->gfx_level >= GFX11) {
+      uint32_t instance = mapping->instance_index;
+
+      if (block->b->b->gpu_block == SQ_WGP) {
+         /* The muxsel instance of SQ_WGP counts two per WGP. With WGP n's
+          * instance at n, programming WGP n alone reads 0 for n > 0. This
+          * was measured on GFX11.5; GFX12 is assumed to match.
+          */
+         instance = 2 * instance;
+      }
+
       muxsel->gfx11.counter = counter_idx;
       muxsel->gfx11.block = block->b->b->spm_block_select;
       muxsel->gfx11.shader_array = mapping->sa_index;
-      muxsel->gfx11.instance = mapping->instance_index;
+      muxsel->gfx11.instance = instance;
    } else {
       muxsel->gfx10.counter = counter_idx;
       muxsel->gfx10.block = block->b->b->spm_block_select;
