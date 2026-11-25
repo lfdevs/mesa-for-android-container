@@ -214,7 +214,6 @@ enum {
 };
 
 #define CTR_NUM_SIMD CONSTANT(pdev->info.compiler_info.num_simd_per_compute_unit * pdev->info.num_cu)
-#define CTR_NUM_CUS  CONSTANT(pdev->info.num_cu)
 
 static void
 radv_query_perfcounter_descs(struct radv_physical_device *pdev, uint32_t *count, struct radv_perfcounter_desc *descs)
@@ -246,7 +245,7 @@ radv_query_perfcounter_descs(struct radv_physical_device *pdev, uint32_t *count,
              CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_SIMD);
       ADD_PC(RADV_PC_OP_RATIO_DIVSCALE, PERCENTAGE, "SALU Busy", "Shader Utilization",
              "Percentage of time the SALU units are busy", SHADER_SALU_BUSY, SQ_PERF_SEL_INSTS_SALU_GFX12,
-             CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_CUS);
+             CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_SIMD);
    } else if (pdev->info.gfx_level >= GFX11) {
       ADD_PC(RADV_PC_OP_SUM, GENERIC, "Waves", "Shaders", "Number of waves executed", SHADER_WAVES,
              SQ_PERF_SEL_WAVES_GFX11);
@@ -271,7 +270,7 @@ radv_query_perfcounter_descs(struct radv_physical_device *pdev, uint32_t *count,
              CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_SIMD);
       ADD_PC(RADV_PC_OP_RATIO_DIVSCALE, PERCENTAGE, "SALU Busy", "Shader Utilization",
              "Percentage of time the SALU units are busy", SHADER_SALU_BUSY, SQ_PERF_SEL_INSTS_SALU_GFX11,
-             CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_CUS);
+             CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_SIMD);
    } else {
       ADD_PC(RADV_PC_OP_SUM, GENERIC, "Waves", "Shaders", "Number of waves executed", SHADER_WAVES, SQ_PERF_SEL_WAVES);
       ADD_PC(RADV_PC_OP_SUM, GENERIC, "Instructions", "Shaders", "Number of Instructions executed", SHADER_INSTRUCTIONS,
@@ -297,7 +296,7 @@ radv_query_perfcounter_descs(struct radv_physical_device *pdev, uint32_t *count,
              CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_SIMD);
       ADD_PC(RADV_PC_OP_RATIO_DIVSCALE, PERCENTAGE, "SALU Busy", "Shader Utilization",
              "Percentage of time the SALU units are busy", SHADER_SALU_BUSY, SQ_PERF_SEL_INSTS_SALU_GFX10,
-             CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_CUS);
+             CPF_PERF_SEL_CPF_STAT_BUSY_GFX10, CTR_NUM_SIMD);
    }
 
    if (pdev->info.gfx_level >= GFX12) {
