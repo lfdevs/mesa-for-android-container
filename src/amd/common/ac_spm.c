@@ -486,9 +486,16 @@ ac_spm_map_counter(const struct radeon_info *info, struct ac_spm *spm,
             ac_spm_init_grbm_gfx_index(info, block_sel->b, mapping);
       }
 
+      const struct ac_pc_block_base *base = block_sel->b->b->b;
+
       for (unsigned i = 0; i < block_instance->num_counters; i++) {
          struct ac_spm_counter_select *cntr_sel = &block_instance->counters[i];
+         const int wires_per_module = base->num_spm_wires / base->num_spm_modules;
          int index = ffs(~cntr_sel->active) - 1;
+
+         /* Each wire carries two 16-bit counters. */
+         if (index >= 2 * wires_per_module)
+            continue;
 
          switch (index) {
          case 0: /* use S_037004_PERF_SEL */
@@ -519,8 +526,7 @@ ac_spm_map_counter(const struct radeon_info *info, struct ac_spm *spm,
          /* Determine if the counter is even or odd. */
          counter->is_even = !(index % 2);
 
-         /* Determine the SPM wire (one wire holds two 16-bit counters). */
-         *spm_wire = !!(index >= 2);
+         *spm_wire = i * wires_per_module + index / 2;
 
          return true;
       }
