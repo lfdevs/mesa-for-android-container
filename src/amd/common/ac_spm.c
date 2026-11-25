@@ -371,6 +371,14 @@ ac_spm_init_muxsel(const struct radeon_info *info,
           * was measured on GFX11.5; GFX12 is assumed to match.
           */
          instance = 2 * instance;
+      } else if (block->b->b->gpu_block == GL2C) {
+         /* The muxsel instances of the GL2C channels are interleaved: the
+          * first half of the channels are at the even instances and the
+          * second half at the odd ones. Measured on GFX11.5 with 8 channels;
+          * other channel counts and GFX12 are assumed to match.
+          */
+         const uint32_t half = block->num_instances / 2;
+         instance = instance < half ? 2 * instance : 2 * (instance - half) + 1;
       }
 
       muxsel->gfx11.counter = counter_idx;
