@@ -1977,19 +1977,29 @@ ac_emit_spm_counters(struct ac_cmdbuf *cs, enum amd_gfx_level gfx_level,
          if (!num_counters)
             continue;
 
-         ac_cmdbuf_begin(cs);
-         ac_cmdbuf_set_ucfg_reg(R_030800_GRBM_GFX_INDEX, spm->sq_wgp[instance].grbm_gfx_index);
+         /* The SQ_WGP instance index of a WGP leaves the low two bits clear.
+          * Each of the four values of those bits selects the SPM counters
+          * of a quarter of the WGP, presumably one SIMD: writing the
+          * selects only with the bits clear makes SPM count a quarter of
+          * the events the perf counters count. This was measured on
+          * GFX11.5; GFX12 is assumed to match.
+          */
+         for (uint32_t quarter = 0; quarter < 4; quarter++) {
+            ac_cmdbuf_begin(cs);
+            ac_cmdbuf_set_ucfg_reg(R_030800_GRBM_GFX_INDEX,
+                                   spm->sq_wgp[instance].grbm_gfx_index | S_030800_INSTANCE_INDEX(quarter));
 
-         for (uint32_t b = 0; b < num_counters; b++) {
-            const struct ac_spm_counter_select *cntr_sel = &spm->sq_wgp[instance].counters[b];
-            uint32_t reg_base = R_036700_SQ_PERFCOUNTER0_SELECT;
+            for (uint32_t b = 0; b < num_counters; b++) {
+               const struct ac_spm_counter_select *cntr_sel = &spm->sq_wgp[instance].counters[b];
+               uint32_t reg_base = R_036700_SQ_PERFCOUNTER0_SELECT;
 
-            ac_cmdbuf_set_ucfg_perfctr_reg_seq(gfx_level, ip_type,
-                                               reg_base + b * 4, 1);
-            ac_cmdbuf_emit(cntr_sel->sel0);
+               ac_cmdbuf_set_ucfg_perfctr_reg_seq(gfx_level, ip_type,
+                                                  reg_base + b * 4, 1);
+               ac_cmdbuf_emit(cntr_sel->sel0);
+            }
+
+            ac_cmdbuf_end();
          }
-
-         ac_cmdbuf_end();
       }
    }
 
