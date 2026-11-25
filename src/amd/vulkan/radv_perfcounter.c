@@ -424,7 +424,14 @@ radv_get_counter_registers(const struct radv_physical_device *pdev, uint32_t num
 static unsigned
 radv_pc_get_num_scoped_instances(const struct radv_physical_device *pdev, struct ac_pc_block *ac_block)
 {
-   return ac_block->num_scoped_instances * ((ac_block->b->b->flags & AC_PC_BLOCK_SE) ? pdev->info.max_se : 1);
+   unsigned num_instances = ac_block->num_scoped_instances;
+
+   if (ac_block->b->b->flags & AC_PC_BLOCK_SE)
+      num_instances *= pdev->info.max_se;
+   if (ac_block->b->b->distribution == AC_PC_PER_SHADER_ARRAY)
+      num_instances *= pdev->info.max_sa_per_se;
+
+   return num_instances;
 }
 
 static unsigned
@@ -552,15 +559,21 @@ radv_pc_sample_block(struct radv_cmd_buffer *cmd_buffer, struct ac_pc_block *blo
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    const struct radv_physical_device *pdev = radv_device_physical(device);
-   unsigned se_end = 1;
+   const bool per_sa = block->b->b->distribution == AC_PC_PER_SHADER_ARRAY;
+   unsigned se_end = 1, sa_end = 1;
    if (block->b->b->flags & AC_PC_BLOCK_SE)
       se_end = pdev->info.max_se;
+   if (per_sa)
+      sa_end = pdev->info.max_sa_per_se;
 
    for (unsigned se = 0; se < se_end; ++se) {
-      for (unsigned instance = 0; instance < block->num_scoped_instances; ++instance) {
-         ac_pc_emit_instance(cmd_buffer->cs->b, se, -1, instance);
-         radv_pc_emit_block_instance_read(cmd_buffer, block, count, va);
-         va += sizeof(uint64_t) * 2;
+      for (unsigned sa = 0; sa < sa_end; ++sa) {
+         for (unsigned instance = 0; instance < block->num_scoped_instances; ++instance) {
+            ac_pc_emit_instance(cmd_buffer->cs->b, se, per_sa ? (int)sa : -1,
+                                ac_pc_get_instance_index(&pdev->info, block, instance));
+            radv_pc_emit_block_instance_read(cmd_buffer, block, count, va);
+            va += sizeof(uint64_t) * 2;
+         }
       }
    }
 }
