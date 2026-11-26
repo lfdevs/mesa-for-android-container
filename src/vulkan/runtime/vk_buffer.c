@@ -40,6 +40,7 @@ vk_buffer_init(struct vk_device *device,
 
    buffer->create_flags = pCreateInfo->flags;
    buffer->size = pCreateInfo->size;
+   buffer->alignment = vk_buffer_alignment(pCreateInfo);
    buffer->usage = vk_buffer_usage_flags(pCreateInfo);
    buffer->device_address = 0;
 
@@ -118,9 +119,13 @@ vk_common_GetBufferMemoryRequirements2(VkDevice _device,
    VK_FROM_HANDLE(vk_device, device, _device);
    VK_FROM_HANDLE(vk_buffer, buffer, pInfo->buffer);
 
+   VkBufferDeviceAddressAlignmentAllocateInfoVALVE align_info = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_ALIGNMENT_ALLOCATE_INFO_VALVE,
+      .alignment = buffer->alignment,
+   };
    VkBufferUsageFlags2CreateInfoKHR usage2_info = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO_KHR,
-      .pNext = NULL,
+      .pNext = &align_info,
       .usage = buffer->usage,
    };
    VkBufferCreateInfo pCreateInfo = {
