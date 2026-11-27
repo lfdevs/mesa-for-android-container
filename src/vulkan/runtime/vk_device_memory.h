@@ -40,6 +40,9 @@ struct vk_device_memory {
    /* VkMemoryAllocateInfo::allocationSize */
    VkDeviceSize size;
 
+   /** VkBufferDeviceAddressAlignmentAllocateInfoVALVE::alignment */
+   uint32_t alignment;
+
    /* VkMemoryAllocateInfo::memoryTypeIndex */
    uint32_t memory_type_index;
 
