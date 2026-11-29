@@ -142,6 +142,9 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl
 ## Development
 If you are a developer and want to build the drivers from this project or contribute code, please refer to the [development documentation](docs/common/development.md).
 
+## Contributing
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
+
 ## Benchmarks
 Detailed test results: [benchmark-result](docs/common/benchmark-result.md)
 

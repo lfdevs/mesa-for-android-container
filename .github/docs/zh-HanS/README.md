@@ -142,6 +142,9 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl
 ## 开发
 如果你是开发者，想要构建本项目的驱动或贡献代码，请参阅[开发文档](../common/development.md)。
 
+## 贡献
+参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md) 以详细了解。
+
 ## 基准测试
 详细的测试结果：[benchmark-result](../common/benchmark-result.md)
 

@@ -116,6 +116,7 @@ sudo dnf reinstall mesa-filesystem mesa-libglapi mesa-libgbm mesa-libEGL mesa-li
 # Arch Linux:
 sudo pacman -S mesa mesa-docs opencl-mesa vulkan-freedreno vulkan-mesa-implicit-layers vulkan-mesa-layers
 ```
+
 ## 使用
 在執行特定程式時指定環境變數`MESA_LOADER_DRIVER_OVERRIDE`，例如：
 
@@ -141,6 +142,9 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl
 
 ## 開發
 如果你是開發者，想要建置本專案的驅動程式或貢獻程式碼，請參閱[開發文件](../common/development.md)。
+
+## 貢獻
+參閱 [CONTRIBUTING.md](../../CONTRIBUTING.md) 以詳細了解。
 
 ## 基準測試
 詳細的測試結果： [benchmark-result](../common/benchmark-result.md)
