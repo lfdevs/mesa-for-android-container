@@ -16,7 +16,7 @@ Forked From [Mesa - The 3D Graphics Library](https://gitlab.freedesktop.org/mesa
   - 支援透過 [Termux:VA](https://github.com/lfdevs/termux-va) 進行硬體影片解碼與編碼，可依照此指南進行嘗試：[Termux:VA User Guide](https://github.com/lfdevs/termux-va/blob/main/doc/user-guide.md)
 
 ## 相容性
-這裡只展示了經我和其他人實測後確認支援的 GPU 型號，**不代表其他的 GPU 型號不支援**。你可以在 [freedreno_devices.py](https://github.com/lfdevs/mesa-for-android-container/blob/turnip-main/src/freedreno/common/freedreno_devices.py) 檔案中搜尋你裝置的 GPU 型號（例如，Adreno 725 可搜尋`725`），若該型號有完整的裝置定義，則它很可能受支援。歡迎在 [Issues](https://github.com/lfdevs/mesa-for-android-container/issues) 中分享驅動程式在你裝置上的執行情況，這將幫助我們完善下面的這張表。
+這裡只展示了經我和其他人實測後確認支援的 GPU 型號，**不代表其他的 GPU 型號不支援**。你可以在 [freedreno_devices.py](https://github.com/lfdevs/mesa-for-android-container/blob/dev/adreno-main/src/freedreno/common/freedreno_devices.py) 檔案中搜尋你裝置的 GPU 型號（例如，Adreno 725 可搜尋`725`），若該型號有完整的裝置定義，則它很可能受支援。歡迎在 [Issues](https://github.com/lfdevs/mesa-for-android-container/issues) 中分享驅動程式在你裝置上的執行情況，這將幫助我們完善下面的這張表。
 
 |              GPU               | OpenGL | OpenGL ES | Vulkan |
 | :----------------------------: | :----: | :-------: | :----: |
