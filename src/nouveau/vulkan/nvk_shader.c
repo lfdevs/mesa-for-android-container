@@ -966,8 +966,10 @@ nvk_shader_fill_push(struct nvk_device *dev,
       }
 
       P_IMMD(p, NV9097, SET_ZCULL_BOUNDS, {
-         .z_min_unbounded_enable = shader->info.fs.writes_depth,
-         .z_max_unbounded_enable = shader->info.fs.writes_depth,
+         .z_min_unbounded_enable =
+            shader->info.fs.writes_depth && !shader->info.fs.z_min_bounded,
+         .z_max_unbounded_enable =
+            shader->info.fs.writes_depth && !shader->info.fs.z_max_bounded,
       });
 
       if (pdev->info.cls_eng3d >= TURING_A) {
@@ -1318,7 +1320,7 @@ nvk_compile_shaders(struct vk_device *vk_dev,
    }
 
    nir_opt_varyings_bulk(shaders, shader_count, true, UINT32_MAX, UINT32_MAX,
-                         nir_opts, NULL);
+                         nir_opts, NULL, NULL);
 
    for (uint32_t i = 0; i < shader_count; i++) {
       VkResult result = nvk_compile_shader(dev, &infos[i], state,

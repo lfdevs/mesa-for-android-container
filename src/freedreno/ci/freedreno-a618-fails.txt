@@ -10,10 +10,6 @@ spec@!opengl 1.1@getteximage-depth@GL_TEXTURE_1D-GL_DEPTH_COMPONENT16,Fail
 spec@!opengl 1.1@getteximage-depth@GL_TEXTURE_1D-GL_DEPTH_COMPONENT32,Fail
 spec@!opengl 1.1@getteximage-depth@GL_TEXTURE_1D_ARRAY-GL_DEPTH_COMPONENT16,Fail
 
-spec@arb_depth_buffer_float@fbo-generatemipmap-formats,Fail
-spec@arb_depth_buffer_float@fbo-generatemipmap-formats@GL_DEPTH_COMPONENT32F,Fail
-spec@arb_depth_buffer_float@fbo-generatemipmap-formats@GL_DEPTH_COMPONENT32F NPOT,Fail
-
 spec@arb_point_sprite@arb_point_sprite-interactions 1.0,Fail
 spec@arb_sample_shading@samplemask 2@0.500000 mask_in_one,Fail
 spec@arb_sample_shading@samplemask 2@1.000000 mask_in_one,Fail
@@ -56,10 +52,6 @@ spec@arb_shader_image_load_store@qualifiers@r8/strict layout qualifiers/strict a
 spec@arb_texture_rectangle@1-1-linear-texture,Fail
 
 spec@arb_vertex_type_2_10_10_10_rev@attrib-p-type-size-match,Fail
-
-# fails on gen1 (a618/a630) with both fd and zink, but passes on gen4..
-# maybe gen1 sqe doesn't handle the count==0 case?
-spec@arb_indirect_parameters@tf-count-elements,Fail
 
 spec@egl_chromium_sync_control@conformance@eglGetSyncValuesCHROMIUM_msc_and_sbc_test,Fail
 spec@egl_chromium_sync_control@conformance,Fail
@@ -138,8 +130,6 @@ spec@oes_egl_image_external_essl3@oes_egl_image_external_essl3@oes_egl_image_ext
 spec@oes_egl_image_external_essl3@oes_egl_image_external_essl3,Fail
 
 spec@!opengl 1.0@rasterpos,Fail
-spec@!opengl 1.0@rasterpos@glsl_vs_gs_linked,Fail
-spec@!opengl 1.0@rasterpos@glsl_vs_tes_linked,Fail
 
 spec@!opengl 1.1@polygon-mode-facing,Fail
 spec@!opengl 1.1@polygon-mode,Fail
@@ -183,17 +173,33 @@ spec@glsl-4.00@execution@built-in-functions@fs-op-div-double-dmat4,Fail
 spec@glsl-4.00@execution@built-in-functions@fs-op-div-dmat4-dmat4,Fail
 
 # uprev Piglit in Mesa
+glx@glx-read-back-after-swap,Fail
 glx@glx-swap-pixmap-bad,Fail
 spec@!opengl 1.0@rasterpos@glsl_vs_ssbo,Fail
-spec@arb_occlusion_query@occlusion_query_order,Fail
-spec@arb_gpu_shader_fp64@execution@fs-indirect-temp-double-src,Crash
-spec@khr_texture_compression_astc@miptree-gles srgb-fp,Fail
-spec@khr_texture_compression_astc@miptree-gles srgb-fp@sRGB decode full precision,Fail
+spec@!opengl 1.1@getteximage-depth@GL_TEXTURE_1D_ARRAY-GL_DEPTH_COMPONENT32,Fail
+spec@!opengl 1.1@large-tex,Fail
+spec@!opengl 1.1@large-tex@test_image_load_store,Fail
+spec@!opengl 1.5@gl-1.5-gen-buffers-unique,Crash
 spec@arb_base_instance@arb_base_instance-baseinstance-doesnt-affect-gl-instance-id,Fail
 spec@arb_base_instance@arb_base_instance-drawarrays,Fail
+spec@arb_gpu_shader_fp64@execution@fs-indirect-temp-double-src,Crash
 spec@ext_base_instance@arb_base_instance-baseinstance-doesnt-affect-gl-instance-id_gles3,Fail
 spec@ext_base_instance@arb_base_instance-drawarrays_gles3,Fail
-spec@!opengl 1.1@getteximage-depth@GL_TEXTURE_1D_ARRAY-GL_DEPTH_COMPONENT32,Fail
+spec@ext_framebuffer_multisample@depth-blit-after-fast-clear 2,Crash
+spec@ext_framebuffer_multisample@depth-blit-after-fast-clear 4,Crash
+spec@ext_image_dma_buf_import@ext_image_dma_buf_import-sample_xbgr2101010,Fail
+spec@ext_multisampled_render_to_texture@valid-usage,Fail
+spec@ext_multisampled_render_to_texture@valid-usage@packed formats,Fail
+spec@khr_texture_compression_astc@miptree-gl srgb,Fail
+spec@khr_texture_compression_astc@miptree-gl srgb@sRGB decode,Fail
+spec@khr_texture_compression_astc@miptree-gles srgb-fp,Fail
+spec@khr_texture_compression_astc@miptree-gles srgb-fp@sRGB decode full precision,Fail
+spec@khr_texture_compression_astc@miptree-gles srgb,Fail
+spec@khr_texture_compression_astc@miptree-gles srgb@sRGB decode,Fail
+spec@khr_texture_compression_astc@sliced-3d-miptree-gl srgb,Fail
+spec@khr_texture_compression_astc@sliced-3d-miptree-gl srgb@sRGB decode,Fail
+spec@khr_texture_compression_astc@sliced-3d-miptree-gles srgb,Fail
+spec@khr_texture_compression_astc@sliced-3d-miptree-gles srgb@sRGB decode,Fail
 
 # New failures appeared after Piglit uprev to 28d1349844eacda869f0f82f551bcd4ac0c4edfe
 spec@arb_gl_spirv@execution@vs-instance-id,Fail
@@ -379,29 +385,9 @@ vk_xfermodes3,Fail
 # Initial ANGLE failures
 angle-dEQP-GLES2.functional.shaders.algorithm.rgb_to_hsl_vertex,Fail
 
-# Early-fragment multisample autotune regressions
-dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_alpha_to_coverage_samples_2_maintenance5,Fail
-dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_alpha_to_coverage_samples_4_maintenance5,Fail
-dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_2,Fail
-dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_2_maintenance5,Fail
-dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_4,Fail
-dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_4_maintenance5,Fail
-
 # Autotune regression
 angle-dEQP-GLES3.functional.fbo.msaa.2_samples.rg8,Fail
 angle-dEQP-GLES3.functional.fbo.msaa.4_samples.rg8,Fail
-
-# uprev Piglit in Mesa
-spec@!opengl 1.1@large-tex,Fail
-spec@!opengl 1.1@large-tex@test_image_load_store,Fail
-spec@khr_texture_compression_astc@miptree-gl srgb,Fail
-spec@khr_texture_compression_astc@miptree-gl srgb@sRGB decode,Fail
-spec@khr_texture_compression_astc@miptree-gles srgb,Fail
-spec@khr_texture_compression_astc@miptree-gles srgb@sRGB decode,Fail
-spec@khr_texture_compression_astc@sliced-3d-miptree-gl srgb,Fail
-spec@khr_texture_compression_astc@sliced-3d-miptree-gl srgb@sRGB decode,Fail
-spec@khr_texture_compression_astc@sliced-3d-miptree-gles srgb,Fail
-spec@khr_texture_compression_astc@sliced-3d-miptree-gles srgb@sRGB decode,Fail
 
 #
 # OpenCL-CTS
@@ -427,3 +413,28 @@ Basic@bufferreadwriterect,Fail
 # Nightly run expectations update
 spec@arb_gpu_shader_fp64@execution@arb_gpu_shader_fp64-vs-non-uniform-control-flow-ssbo,Crash
 
+# CTS bug - https://gerrit.khronos.org/c/vk-gl-cts/+/21783
+dEQP-VK.renderpasses.dynamic_rendering.complete_secondary_cmd_buff.fragment_density_map.1_view.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.complete_secondary_cmd_buff.fragment_density_map.1_view.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.complete_secondary_cmd_buff.fragment_density_map.2_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.complete_secondary_cmd_buff.fragment_density_map.2_views.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.partial_secondary_cmd_buff.fragment_density_map.1_view.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.partial_secondary_cmd_buff.fragment_density_map.2_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.1_view.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.1_view.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.2_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.2_views.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.4_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.4_views.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.6_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.fragment_density_map.6_views.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.1_view.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.1_view.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.2_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.2_views.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.4_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.4_views.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.6_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+dEQP-VK.renderpasses.renderpass2.fragment_density_map.6_views.render_copy.density_formula.1_sample.static_subsampled_4_4,Fail
+asan-dEQP-VK.renderpasses.dynamic_rendering.complete_secondary_cmd_buff.fragment_density_map.2_views.render.density_formula.1_sample.static_subsampled_4_4,Fail
+gmem-dEQP-VK.renderpasses.dynamic_rendering.complete_secondary_cmd_buff.fragment_density_map.2_views.render.density_formula.1_sample.static_subsampled_4_4,Fail

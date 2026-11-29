@@ -800,11 +800,7 @@ get_variable_mode_str(nir_variable_mode mode, bool want_local_global_mode)
       return "push_const";
    case nir_var_mem_constant:
       return "constant";
-   case nir_var_mem_pixel_local_in:
-      return "pixel_local_in";
-   case nir_var_mem_pixel_local_out:
-      return "pixel_local_out";
-   case nir_var_mem_pixel_local_inout:
+   case nir_var_mem_pixel_local:
       return "pixel_local";
    case nir_var_image:
       return "image";
@@ -812,8 +808,10 @@ get_variable_mode_str(nir_variable_mode mode, bool want_local_global_mode)
       return want_local_global_mode ? "shader_temp" : "";
    case nir_var_function_temp:
       return want_local_global_mode ? "function_temp" : "";
-   case nir_var_shader_call_data:
-      return "shader_call_data";
+   case nir_var_shader_call_data_in:
+      return "shader_call_data_in";
+   case nir_var_shader_call_data_out:
+      return "shader_call_data_out";
    case nir_var_ray_hit_attrib:
       return "ray_hit_attrib";
    case nir_var_mem_task_payload:
@@ -1219,12 +1217,26 @@ static const char *
 nir_descriptor_type_name(nir_descriptor_type type)
 {
    switch (type) {
+   case nir_descriptor_type_invalid:
+      return "invalid";
    case nir_descriptor_type_uniform_buffer:
       return "UBO";
    case nir_descriptor_type_storage_buffer:
       return "SSBO";
    case nir_descriptor_type_acceleration_structure:
       return "accel-struct";
+   case nir_descriptor_type_sampler:
+      return "sampler";
+   case nir_descriptor_type_storage_texel_buffer:
+      return "storage-texel-buffer";
+   case nir_descriptor_type_uniform_texel_buffer:
+      return "uniform-texel-buffer";
+   case nir_descriptor_type_input_attachment:
+      return "input-attachment";
+   case nir_descriptor_type_storage_image:
+      return "storage-image";
+   case nir_descriptor_type_sampled_image:
+      return "sampled-image";
    default:
       return "unknown";
    }
@@ -1587,7 +1599,7 @@ print_intrinsic_instr(nir_intrinsic_instr *instr, print_state *state)
 
          case nir_intrinsic_load_pixel_local:
          case nir_intrinsic_store_pixel_local:
-            mode = nir_var_mem_pixel_local_inout;
+            mode = nir_var_mem_pixel_local;
             break;
 
          default:

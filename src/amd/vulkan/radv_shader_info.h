@@ -23,7 +23,6 @@ struct nir_shader;
 typedef struct nir_shader nir_shader;
 struct radv_shader_layout;
 struct radv_shader_stage_key;
-enum radv_pipeline_type;
 struct radv_shader_stage;
 
 enum radv_shader_type {
@@ -153,8 +152,8 @@ struct radv_shader_info {
       uint8_t num_linked_inputs;       /* Number of reserved per-vertex input slots in VRAM. */
       uint8_t num_linked_patch_inputs; /* Number of reserved per-patch input slots in VRAM. */
       uint8_t num_linked_outputs;
-      enum tess_primitive_mode _primitive_mode : 2;
-      enum gl_tess_spacing spacing : 2;
+      enum tess_primitive_mode _primitive_mode;
+      enum gl_tess_spacing spacing;
       bool as_es : 1;
       bool ccw : 1;
       bool point_mode : 1;
@@ -173,6 +172,7 @@ struct radv_shader_info {
       bool uses_sample_shading : 1;
       bool needs_sample_positions : 1;
       bool needs_poly_line_smooth : 1;
+      bool needs_poly_line_smooth_coverage : 1;
       bool writes_memory : 1;
       bool writes_z : 1;
       bool writes_stencil : 1;
@@ -186,6 +186,7 @@ struct radv_shader_info {
       bool early_fragment_test : 1;
       bool post_depth_coverage : 1;
       bool uses_fbfetch_output : 1;
+      bool reads_msrtss_inputs : 1;
       uint8_t reads_frag_coord_mask;
       uint8_t depth_layout;
       bool reads_sample_mask_in : 1;
@@ -209,6 +210,7 @@ struct radv_shader_info {
       uint32_t colors_written; /* Mask of outputs written */
       uint32_t spi_shader_col_format;
       uint32_t cb_shader_mask;
+      float min_sample_shading;
       uint8_t color0_written;
       bool load_provoking_vtx : 1;
       bool load_rasterization_prim : 1;
@@ -368,9 +370,11 @@ void radv_nir_shader_info_init(mesa_shader_stage stage, mesa_shader_stage next_s
 
 void radv_nir_shader_info_pass(const struct radv_compiler_info *compiler_info, const struct nir_shader *nir,
                                const struct radv_shader_layout *layout, const struct radv_shader_stage_key *stage_key,
-                               const struct radv_graphics_state_key *gfx_state,
-                               const enum radv_pipeline_type pipeline_type, bool consider_force_vrs,
+                               const struct radv_graphics_state_key *gfx_state, bool consider_force_vrs,
                                struct radv_shader_info *info);
+
+bool radv_force_disable_vrs(enum amd_gfx_level gfx_level, const struct nir_shader *nir,
+                            const struct radv_graphics_state_key *gfx_state);
 
 void radv_get_esgs_gsvs_ring_size(const struct radv_device *device, struct radv_shader_regs *regs,
                                   const struct radv_shader_info *es_info, const struct radv_shader_info *gs_info);

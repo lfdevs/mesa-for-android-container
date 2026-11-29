@@ -36,11 +36,15 @@ extern "C" {
 struct brw_compiler;
 struct elk_compiler;
 
+struct intel_shader_bin;
+struct intel_shader_info;
+
 typedef struct nir_shader nir_shader;
 
 enum blorp_op {
    BLORP_OP_BLIT,
-   BLORP_OP_COPY,
+   BLORP_OP_BLIT_COPY,
+   BLORP_OP_MEM_COPY,
    BLORP_OP_COPY_INDIRECT,
    BLORP_OP_COPY_IMAGE_INDIRECT,
    BLORP_OP_CCS_AMBIGUATE,
@@ -113,14 +117,17 @@ struct blorp_context {
 
    bool (*lookup_shader)(struct blorp_batch *batch,
                          const void *key, uint32_t key_size,
-                         uint64_t *kernel_out, void *prog_data_out);
+                         uint64_t *kernel_out, void *prog_data_out,
+                         const struct intel_shader_info **info_out);
    bool (*upload_shader)(struct blorp_batch *batch,
                          uint32_t stage,
                          const void *key, uint32_t key_size,
                          const void *kernel, uint32_t kernel_size,
                          const void *prog_data,
                          uint32_t prog_data_size,
-                         uint64_t *kernel_out, void *prog_data_out);
+                         const struct intel_shader_bin *src_bin,
+                         uint64_t *kernel_out, void *prog_data_out,
+                         const struct intel_shader_info **info_out);
    uint64_t (*get_surface_address)(struct blorp_batch *batch,
                                    struct blorp_address addr);
    void (*exec)(struct blorp_batch *batch, const struct blorp_params *params);
@@ -293,20 +300,26 @@ blorp_copy_get_formats(const struct isl_device *isl_dev,
                        enum isl_format *dst_view_format);
 
 void
-blorp_copy(struct blorp_batch *batch,
-           const struct blorp_surf *src_surf,
-           unsigned src_level, unsigned src_layer,
-           const struct blorp_surf *dst_surf,
-           unsigned dst_level, unsigned dst_layer,
-           uint32_t src_x, uint32_t src_y,
-           uint32_t dst_x, uint32_t dst_y,
-           uint32_t src_width, uint32_t src_height);
+blorp_blit_copy(struct blorp_batch *batch,
+                const struct blorp_surf *src_surf,
+                unsigned src_level, unsigned src_layer,
+                const struct blorp_surf *dst_surf,
+                unsigned dst_level, unsigned dst_layer,
+                uint32_t src_x, uint32_t src_y,
+                uint32_t dst_x, uint32_t dst_y,
+                uint32_t src_width, uint32_t src_height);
 
 void
-blorp_buffer_copy(struct blorp_batch *batch,
-                  struct blorp_address src,
-                  struct blorp_address dst,
-                  uint64_t size);
+blorp_blit_buffer_copy(struct blorp_batch *batch,
+                       struct blorp_address src,
+                       struct blorp_address dst,
+                       uint64_t size);
+
+void
+blorp_mem_copy(struct blorp_batch *batch,
+               struct blorp_address src,
+               struct blorp_address dst,
+               uint64_t size);
 
 void
 blorp_copy_memory_indirect(struct blorp_batch *batch,

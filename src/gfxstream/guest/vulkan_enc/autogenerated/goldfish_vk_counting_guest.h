@@ -1685,6 +1685,12 @@ DEFINE_ALIAS_FUNCTION(count_VkPhysicalDeviceShaderIntegerDotProductProperties,
                       count_VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR)
 
 #endif
+#ifdef VK_KHR_pipeline_library
+void count_VkPipelineLibraryCreateInfoKHR(uint32_t featureBits, VkStructureType rootType,
+                                          const VkPipelineLibraryCreateInfoKHR* toCount,
+                                          size_t* count);
+
+#endif
 #ifdef VK_KHR_synchronization2
 DEFINE_ALIAS_FUNCTION(count_VkMemoryBarrier2, count_VkMemoryBarrier2KHR)
 
@@ -2354,6 +2360,9 @@ void count_VkDebugMetadataGuestThreadIdGOOGLE(uint32_t featureBits, VkStructureT
 
 void count_VkGuestCapabilitiesGOOGLE(uint32_t featureBits, VkStructureType rootType,
                                      const VkGuestCapabilitiesGOOGLE* toCount, size_t* count);
+
+void count_VkHostPointerResolveGOOGLE(uint32_t featureBits, VkStructureType rootType,
+                                      const VkHostPointerResolveGOOGLE* toCount, size_t* count);
 
 void count_VkDebugMetadataGOOGLE(uint32_t featureBits, VkStructureType rootType,
                                  const VkDebugMetadataGOOGLE* toCount, size_t* count);

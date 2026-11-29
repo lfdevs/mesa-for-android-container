@@ -100,14 +100,8 @@ spec_constant_decoration_cb(struct vtn_builder *b, UNUSED struct vtn_value *val,
    }
 }
 
-struct spec_constant_data_cb_data {
-   nir_constant **elems;
-   unsigned num_elems;
-   unsigned elem_byte_size;
-};
-
 static void
-spec_constant_data_decoration_cb(struct vtn_builder *b, UNUSED struct vtn_value *val,
+spec_constant_data_decoration_cb(struct vtn_builder *b, struct vtn_value *val,
                                  ASSERTED int member,
                                  const struct vtn_decoration *dec, void *data)
 {
@@ -117,8 +111,6 @@ spec_constant_data_decoration_cb(struct vtn_builder *b, UNUSED struct vtn_value 
 
    if (!b->specialization)
       return;
-
-   const struct spec_constant_data_cb_data *ctx = data;
 
    for (unsigned i = 0; i < b->specialization->num_entries; i++) {
       const struct nir_spirv_specialization_entry *entry =
@@ -130,11 +122,11 @@ spec_constant_data_decoration_cb(struct vtn_builder *b, UNUSED struct vtn_value 
       if (entry->size == 0)
          continue;
 
-      for (unsigned e = 0; e < ctx->num_elems; e++) {
-         unsigned offset = e * ctx->elem_byte_size;
-         assert(offset + ctx->elem_byte_size <= entry->size);
-         memcpy(&ctx->elems[e]->values[0], entry->data + offset, ctx->elem_byte_size);
-      }
+      ASSERTED unsigned elem_size =
+         glsl_get_bit_size(val->type->array_element->type) / 8;
+      assert(val->type->length * elem_size == entry->size);
+
+      *(const uint8_t **)data = entry->data;
       return;
    }
 }
@@ -504,6 +496,36 @@ vtn_handle_spec_constant_op(struct vtn_builder *b, struct vtn_value *val,
    }
 }
 
+static nir_descriptor_type
+vtn_get_desc_type(struct vtn_builder *b, const struct vtn_type *type)
+{
+   switch (type->base_type) {
+   case vtn_base_type_sampler:
+      return nir_descriptor_type_sampler;
+   case vtn_base_type_accel_struct:
+      return nir_descriptor_type_acceleration_structure;
+   case vtn_base_type_buffer:
+      return type->storage_class == SpvStorageClassUniform ?
+             nir_descriptor_type_uniform_buffer : nir_descriptor_type_storage_buffer;
+   case vtn_base_type_image: {
+      const bool storage = glsl_type_is_image(type->glsl_image);
+      switch (glsl_get_sampler_dim(type->glsl_image)) {
+      case GLSL_SAMPLER_DIM_BUF:
+         return storage ? nir_descriptor_type_storage_texel_buffer
+                        : nir_descriptor_type_uniform_texel_buffer;
+      case GLSL_SAMPLER_DIM_SUBPASS:
+      case GLSL_SAMPLER_DIM_SUBPASS_MS:
+         return nir_descriptor_type_input_attachment;
+      default:
+         return storage ? nir_descriptor_type_storage_image
+                        : nir_descriptor_type_sampled_image;
+      }
+   }
+   default:
+      return nir_descriptor_type_invalid;
+   }
+}
+
 void
 vtn_handle_constants(struct vtn_builder *b, SpvOp opcode,
                      const uint32_t *w, unsigned count)
@@ -655,19 +677,26 @@ vtn_handle_constants(struct vtn_builder *b, SpvOp opcode,
                   "Result Type must be a 32-bit or 64-bit integer type scalar.");
 
       struct vtn_type *type = vtn_get_type(b, w[3]);
-      switch (type->base_type) {
-      case vtn_base_type_image:
+      nir_descriptor_type desc_type = vtn_get_desc_type(b, type);
+
+      switch (desc_type) {
+      case nir_descriptor_type_sampled_image:
+      case nir_descriptor_type_storage_image:
+      case nir_descriptor_type_input_attachment:
+      case nir_descriptor_type_uniform_texel_buffer:
+      case nir_descriptor_type_storage_texel_buffer:
          val->constant->values[0].u32 =
             align(b->options->image_descriptor_size,
                   b->options->image_descriptor_alignment);
          break;
-      case vtn_base_type_sampler:
+      case nir_descriptor_type_sampler:
          val->constant->values[0].u32 =
             align(b->options->sampler_descriptor_size,
                   b->options->sampler_descriptor_alignment);
          break;
-      case vtn_base_type_accel_struct:
-      case vtn_base_type_buffer:
+      case nir_descriptor_type_uniform_buffer:
+      case nir_descriptor_type_storage_buffer:
+      case nir_descriptor_type_acceleration_structure:
          val->constant->values[0].u32 =
             align(b->options->buffer_descriptor_size,
                   b->options->buffer_descriptor_alignment);
@@ -694,17 +723,14 @@ vtn_handle_constants(struct vtn_builder *b, SpvOp opcode,
       unsigned byte_size = bit_size / 8;
 
       const uint8_t *data = (const uint8_t *)&w[3];
+      if (opcode == SpvOpSpecConstantDataKHR)
+         vtn_foreach_decoration(b, val, spec_constant_data_decoration_cb, &data);
 
       nir_constant **elems = ralloc_array(b, nir_constant *, num_elems);
       for (unsigned i = 0; i < num_elems; i++) {
          nir_constant *c = rzalloc(b, nir_constant);
          memcpy(&c->values[0], data + i * byte_size, byte_size);
          elems[i] = c;
-      }
-
-      if (opcode == SpvOpSpecConstantDataKHR) {
-         struct spec_constant_data_cb_data ctx = { elems, num_elems, byte_size };
-         vtn_foreach_decoration(b, val, spec_constant_data_decoration_cb, &ctx);
       }
 
       ralloc_steal(val->constant, elems);

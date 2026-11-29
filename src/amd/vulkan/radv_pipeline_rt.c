@@ -403,8 +403,7 @@ radv_rt_nir_to_asm(const struct radv_compiler_info *compiler_info, struct radv_r
    /* Gather shader info. */
    nir_shader_gather_info(stage->nir, nir_shader_get_entrypoint(stage->nir));
    radv_nir_shader_info_init(stage->stage, MESA_SHADER_NONE, &stage->info);
-   radv_nir_shader_info_pass(compiler_info, stage->nir, &stage->layout, &stage->key, NULL, RADV_PIPELINE_RAY_TRACING,
-                             false, &stage->info);
+   radv_nir_shader_info_pass(compiler_info, stage->nir, &stage->layout, &stage->key, NULL, false, &stage->info);
 
    /* Declare shader arguments. */
    radv_declare_shader_args(compiler_info, NULL, stage, MESA_SHADER_NONE, debug);
@@ -469,8 +468,7 @@ radv_rt_nir_to_asm(const struct radv_compiler_info *compiler_info, struct radv_r
       /* Info might be out-of-date after inlining in radv_nir_lower_rt_abi(). */
       nir_shader_gather_info(temp_stage.nir, radv_get_rt_shader_entrypoint(temp_stage.nir));
 
-      radv_nir_shader_info_pass(compiler_info, temp_stage.nir, &stage->layout, &stage->key, NULL,
-                                RADV_PIPELINE_RAY_TRACING, false, &stage->info);
+      radv_nir_shader_info_pass(compiler_info, temp_stage.nir, &stage->layout, &stage->key, NULL, false, &stage->info);
 
       radv_optimize_nir(temp_stage.nir, temp_stage.key.optimisations_disabled);
       radv_postprocess_nir(compiler_info, NULL, &temp_stage);
@@ -671,17 +669,10 @@ radv_rt_spirv_to_nir(const struct radv_compiler_info *compiler_info, struct radv
 
    NIR_PASS(_, stage->nir, radv_nir_lower_hit_attrib_derefs);
 
-   nir_foreach_variable_with_modes (var, stage->nir, nir_var_shader_call_data) {
+   nir_foreach_variable_with_modes (var, stage->nir, nir_var_shader_call_data_in | nir_var_shader_call_data_out) {
       unsigned size, alignment;
       glsl_get_natural_size_align_bytes(var->type, &size, &alignment);
       *payload_size = MAX2(*payload_size, size);
-   }
-   nir_foreach_function_impl (impl, stage->nir) {
-      nir_foreach_variable_in_list (var, &impl->locals) {
-         unsigned size, alignment;
-         glsl_get_natural_size_align_bytes(var->type, &size, &alignment);
-         *payload_size = MAX2(*payload_size, size);
-      }
    }
 
    *info = radv_gather_ray_tracing_stage_info(stage->nir);
@@ -1394,7 +1385,6 @@ radv_rt_pipeline_create(VkDevice _device, VkPipelineCache _cache, const VkRayTra
 {
    VK_FROM_HANDLE(radv_device, device, _device);
    VK_FROM_HANDLE(vk_pipeline_cache, cache, _cache);
-   VK_FROM_HANDLE(radv_pipeline_layout, pipeline_layout, pCreateInfo->layout);
    struct radv_ray_tracing_state_key rt_state;
    VkResult result;
    const VkPipelineCreationFeedbackCreateInfo *creation_feedback =
@@ -1445,8 +1435,6 @@ radv_rt_pipeline_create(VkDevice _device, VkPipelineCache _cache, const VkRayTra
    if (!(pipeline->base.base.create_flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR)) {
       compute_rt_stack_size(pCreateInfo, pipeline);
       compile_rt_prolog(device, pipeline);
-
-      radv_compute_pipeline_init(&pipeline->base, pipeline_layout, pipeline->prolog);
    }
 
    /* write shader VAs into group handles */

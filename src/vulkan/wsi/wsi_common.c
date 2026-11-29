@@ -21,6 +21,7 @@
  * IN THE SOFTWARE.
  */
 
+#include "c11/time.h"
 #include "wsi_common_private.h"
 #include "wsi_common_entrypoints.h"
 #include "util/u_debug.h"
@@ -456,8 +457,8 @@ configure_image(const struct wsi_swapchain *chain,
                 const struct wsi_base_image_params *params,
                 struct wsi_image_info *info)
 {
+   memset(info, 0, sizeof(*info));
    info->image_type = params->image_type;
-   info->color_space = pCreateInfo->imageColorSpace;
 
    switch (params->image_type) {
    case WSI_IMAGE_TYPE_CPU: {
@@ -713,7 +714,6 @@ wsi_configure_image(const struct wsi_swapchain *chain,
                     VkExternalMemoryHandleTypeFlags handle_types,
                     struct wsi_image_info *info)
 {
-   memset(info, 0, sizeof(*info));
    uint32_t queue_family_count = 1;
 
    if (pCreateInfo->imageSharingMode == VK_SHARING_MODE_CONCURRENT)
@@ -1180,6 +1180,24 @@ wsi_GetPhysicalDeviceSurfaceCapabilities2KHR(
          present_timing->presentAtRelativeTimeSupported = VK_FALSE;
          present_timing->presentStageQueries = 0;
       }
+   }
+
+   /* If we used MESA_VK_WSI_PRESENT_MODE to force a specific present mode,
+    * we cannot reasonably expose present timing support since applications rely
+    * on the present mode to behave in a certain way.
+    * Present timing targets only work for FIFO. If user overrides with mailbox or immediate,
+    * the expectation is that the application will run unlocked, but forcing a specific target present time
+    * will undermine that. It may also break backends.
+    * Also, if application uses FIFO and only uses present timing for timing feedback,
+    * we end up in a situation where we risk hitting QUEUE_FULL situations, needlessly stressing applications,
+    * and causing terrible runtime performance since swapchains have to be constantly recreated. */
+   if (present_timing &&
+         (wsi_device->override_present_mode == VK_PRESENT_MODE_MAILBOX_KHR ||
+          wsi_device->override_present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR)) {
+      present_timing->presentTimingSupported = VK_FALSE;
+      present_timing->presentAtAbsoluteTimeSupported = VK_FALSE;
+      present_timing->presentAtRelativeTimeSupported = VK_FALSE;
+      present_timing->presentStageQueries = 0;
    }
 
    return vr;

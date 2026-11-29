@@ -46,6 +46,7 @@ typedef enum {
    nir_lower_iadd3_64 = (1 << 25),
    nir_lower_bitfield_reverse64 = (1 << 26),
    nir_lower_bitfield_extract64 = (1 << 27),
+   nir_lower_imad64 = (1 << 28),
 } nir_lower_int64_options;
 
 typedef enum {
@@ -67,7 +68,7 @@ typedef enum {
 } nir_lower_doubles_options;
 
 typedef enum {
-   nir_divergence_single_prim_per_subgroup = (1 << 0),
+   nir_divergence_single_prim_per_fs_subgroup = (1 << 0),
    nir_divergence_single_patch_per_tcs_subgroup = (1 << 1),
    nir_divergence_single_patch_per_tes_subgroup = (1 << 2),
    nir_divergence_view_index_uniform = (1 << 3),

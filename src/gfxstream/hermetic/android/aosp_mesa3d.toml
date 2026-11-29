@@ -4,7 +4,10 @@
 project_name = 'aosp_mesa3d'
 project_path = 'external/mesa3d'
 build_system = 'soong'
-handwritten_modules = 'gfxstream_workaround.txt'
+patch_files = [
+    'gfxstream_workaround.patch',
+    'rust-util-workaround.patch',
+]
 
 [copyright]
 license_name = "external_mesa3d_license"
@@ -15,6 +18,23 @@ license_texts = ["LICENSE"]
 vulkan_lvp = "vulkan.lvp"
 vulkan_gfxstream = "vulkan.ranchu"
 vulkan_freedreno = "vulkan.freedreno"
+
+[extra_include_dir_deps]
+gallium = [
+    "indices/u_indices.c",
+    "indices/u_unfilled_indices.c",
+]
+gtest = [
+    "src/gtest-assertion-result.cc",
+    "src/gtest-death-test.cc",
+    "src/gtest-filepath.cc",
+    "src/gtest-matchers.cc",
+    "src/gtest-port.cc",
+    "src/gtest-printers.cc",
+    "src/gtest-test-part.cc",
+    "src/gtest-typed-test.cc",
+    "src/gtest.cc",
+]
 
 [custom_target]
 [custom_target.workarounds]
@@ -42,11 +62,6 @@ build_platforms = ["linux_glibc_x86_64"]
 
 [config.static_options]
 glx = "disabled"
-# Lavapipe is loaded into SP-HAL clients (SurfaceFlinger, apps), which
-# can only load vendor libraries labeled same_process_hal_file.
-# libz is labeled, libzstd is not.
-zlib = "enabled"
-zstd = "disabled"
 platforms = "android"
 android-strict = false
 vulkan-drivers = "gfxstream,swrast"
@@ -72,7 +87,6 @@ build_platforms = ["linux_glibc_x86_64"]
 
 [config.static_options]
 glx = "disabled"
-zlib = "disabled"
 platforms = "android"
 android-strict = false
 vulkan-drivers = "freedreno"

@@ -124,21 +124,22 @@ class Opcode(object):
       return self.const_expr
 
 # helper variables for strings
-tfloat = "float"
-tint = "int"
 tbool = "bool"
+tuint = "uint"
+tint = "int"
+tfloat = "float"
 tbool1 = "bool1"
 tbool32 = "bool32"
-tuint = "uint"
 tuint8 = "uint8"
-tint16 = "int16"
 tuint16 = "uint16"
+tuint32 = "uint32"
+tuint64 = "uint64"
+tint8 = "int8"
+tint16 = "int16"
+tint32 = "int32"
+tint64 = "int64"
 tfloat16 = "float16"
 tfloat32 = "float32"
-tint32 = "int32"
-tuint32 = "uint32"
-tint64 = "int64"
-tuint64 = "uint64"
 tfloat64 = "float64"
 
 _TYPE_SPLIT_RE = re.compile(r'(?P<type>int|uint|float|bool)(?P<bits>\d+)?')
@@ -508,17 +509,6 @@ dst.x |= _mesa_signed_to_signed(src0.y, 16) << 16;
 Convert two signed integers into a packed signed short (clamp is applied).
 """)
 
-unop_horiz("pack_uvec2_to_uint", 1, tuint32, 2, tuint32, """
-dst.x = (src0.x & 0xffff) | (src0.y << 16);
-""")
-
-unop_horiz("pack_uvec4_to_uint", 1, tuint32, 4, tuint32, """
-dst.x = ((src0.x & 0xff) <<  0) |
-        ((src0.y & 0xff) <<  8) |
-        ((src0.z & 0xff) << 16) |
-        ((src0.w & 0xff) << 24);
-""")
-
 unop_horiz("pack_32_4x8", 1, tuint32, 4, tuint8,
            "dst.x = src0.x | ((uint32_t)src0.y << 8) | ((uint32_t)src0.z << 16) | ((uint32_t)src0.w << 24);")
 
@@ -812,6 +802,11 @@ binop_convert("umul_2x32_64", tuint64, tuint32, _2src_commutative,
               "(uint64_t)src0 * (uint64_t)src1",
               description = "Multiply unsigned 32-bit integers, 64-bit result")
 
+opcode("umad_2x32_64", 0, tuint64, [0, 0, 0], [tuint32, tuint32, tuint64], False, _2src_commutative, """
+   /* Use 64-bit multiplies to prevent overflow of signed arithmetic */
+   dst = (uint64_t)src0 * (uint64_t)src1 + src2;
+""", description = "Low 32-bits of signed/unsigned integer multiply plus 64 addition")
+
 binop("imul_high", tint, _2src_commutative, """
 if (bit_size == 64) {
    /* We need to do a full 128-bit x 128-bit multiply in order for the sign
@@ -1104,8 +1099,8 @@ def extract_insert_op(name, ty, expr):
    else:
      assert(name.endswith("8"))
      width = 8;
-   binop(name, ty, "", f"""
-         if ((uint64_t)(src1 * {width}) >= bit_size) {{
+   opcode(name, 0, ty, [0, 0], [ty, tuint32], False, "", f"""
+         if ((src1 * {width}) >= bit_size) {{
             dst = 0;
             poison = true;
          }} else {{
@@ -1508,6 +1503,14 @@ triop_shift_pan("lrot", tuint, "(src0 << shift) |\
 triop_shift_pan("rrot", tuint, "(src0 >> shift) |\
                                 (src0 << ((-shift) & shift_mask))")
 
+# Fused multiply-add followed by a power-of-two scale, rounded to nearest even.
+# The hardware has some precision issues around subnormal inputs/outputs
+# so it should only be used for trascendentals and specficic cases not
+# requiring absolute precision.
+opcode("fma_rscale_pan", 0, tfloat32, [0, 0, 0, 0],
+       [tfloat32, tfloat32, tfloat32, tint32], False, _2src_commutative,
+       "ldexp(fma(src0, src1, src2), src3)")
+
 # r600/gcn specific instruction that evaluates unnormalized cube texture coordinates
 # and face index
 # The actual texture coordinates are evaluated from this according to
@@ -1657,11 +1660,29 @@ float src1_f = get_float_source(src1_cv, execution_mode, 32);
 dst = (src0_f > src1_f || isnan(src1_f)) ? src0 : src1;
 """, valid_fp_math_ctrl = preserve_inf + preserve_nan)
 
+binop("isub_sat_intel", tint, "", """
+      util_sub_check_overflow({dest_type}, src0, src1) ?
+         (src1 < 0 ? u_intN_max(bit_size) : u_intN_min(bit_size)) : (src0 - src1)
+""", description = """
+Signed saturating subtraction, like isub_sat, but src1 must not be the minimum
+signed value for its bit size.  The result is undefined otherwise.
+""", needs_dest_type=True)
+
 # Intel multiply-adds
-triop("imad_32x16_intel", tint32, "", "(src0 * (int16_t) src1) + src2",
-      description = "Multiply 32-bits with low 16-bits, with sign extension, then add a 32-bit value")
-triop("umad_32x16_intel", tuint32, "", "(src0 * (uint16_t) src1) + src2",
-      description = "Multiply 32-bits with low 16-bits, with zero extension, then add a 32-bit value")
+opcode("imad_32x16_intel", 0, tint32, [0, 0, 0], [tint32, tint16, tint32],
+       False, "", "(src0 * src1) + src2",
+      description = "Multiply 32-bits with 16-bits, with sign extension, then add a 32-bit value")
+opcode("umad_32x16_intel", 0, tuint32, [0, 0, 0], [tuint32, tuint16, tuint32],
+       False, "", "(src0 * src1) + src2",
+      description = "Multiply 32-bits with 16-bits, with zero extension, then add a 32-bit value")
+
+# Intel shifts.
+opcode("ishl_intel", 0, tint, [0, 0], [tint, tuint16], False, "",
+       "(uint64_t)src0 << (src1 & (MAX2(sizeof(src0) * 8, 32) - 1))", description = "Left shift.")
+opcode("ishr_intel", 0, tint, [0, 0], [tint, tuint16], False, "",
+       "src0 >> (src1 & (MAX2(sizeof(src0) * 8, 32) - 1))", description = "Signed right-shift.")
+opcode("ushr_intel", 0, tuint, [0, 0], [tuint, tuint16], False, "",
+       "src0 >> (src1 & (MAX2(sizeof(src0) * 8, 32) - 1))", description = "Unsigned right-shift.")
 
 # NVIDIA PRMT
 opcode("prmt_nv", 0, tuint32, [0, 0, 0], [tuint32, tuint32, tuint32],
@@ -1680,6 +1701,14 @@ opcode("prmt_nv", 0, tuint32, [0, 0, 0], [tuint32, tuint32, tuint32],
 # Shift must be a constant.
 opcode("lea_nv", 0, tuint, [0, 0, 0], [tuint, tuint, tuint32], False,
        "", "src0 + (src1 << (src2 % bit_size))")
+
+# Clamps src0 to src1. src1 must be positive otherwise the result is considered undefined.
+opcode("fclamp_nv", 0, tfloat, [0, 0], [tfloat, tfloat], False, "",
+"""
+bool sign = signbit(src0);
+double res = util_min_num(fabs(src0), src1);
+dst = copysign(res, sign ? -1.0 : 0.0);
+""")
 
 # 24b multiply into 32b result (with sign extension)
 binop("imul24", tint32, _2src_commutative,

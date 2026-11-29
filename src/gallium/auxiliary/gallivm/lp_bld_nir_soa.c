@@ -382,9 +382,6 @@ mask_vec_is_nz(struct lp_build_nir_soa_context *bld)
    if (bld->shader->info.stage == MESA_SHADER_FRAGMENT && bld->shader->info.fs.uses_discard)
       return false;
 
-   if (bld->is_callee)
-      return false;
-
    return !bld->exec_mask.has_mask && !bld->mask_may_be_zero;
 }
 
@@ -3097,7 +3094,7 @@ lp_build_pack(struct lp_build_context *bld, LLVMValueRef src0,
       src1 = LLVMBuildBitCast(builder, src1, vec_type, "");
    }
 
-   LLVMValueRef shuffle[LP_MAX_VECTOR_WIDTH / 32];
+   LLVMValueRef shuffle[2 * (LP_MAX_VECTOR_WIDTH / 32)];
    for (unsigned i = 0; i < length; i++) {
 #if UTIL_ARCH_LITTLE_ENDIAN
       shuffle[i * 2] = lp_build_const_int32(gallivm, i);

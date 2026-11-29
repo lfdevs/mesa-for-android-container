@@ -1,6 +1,11 @@
-26.2,2026-10-28,26.2.6,Eric Engestrom,
-,2026-11-11,26.2.7,Eric Engestrom,
-26.3,2026-10-14,26.3.0-rc1,Dylan Baker
-,2026-10-21,26.3.0-rc2,Dylan Baker
-,2026-10-28,26.3.0-rc3,Dylan Baker
-,2026-11-04,26.3.0-rc4,Dylan Baker,Or 26.3.0 final.
+26.3,2026-12-02,26.3.2,Dylan Baker
+,2026-12-16,26.3.3,Dylan Baker
+,2026-12-30,26.3.4,Dylan Baker,
+,2027-01-13,26.3.5,Dylan Baker,
+,2027-01-27,26.3.6,Dylan Baker,
+,2027-02-10,26.3.7,Dylan Baker,
+,2027-02-24,26.3.8,Dylan Baker,This is the last planned release of the 26.3.x series.
+27.0,2027-01-13,27.0.0-rc1,Eric Engestrom
+,2027-01-20,27.0.0-rc2,Eric Engestrom
+,2027-01-27,27.0.0-rc3,Eric Engestrom
+,2027-02-03,27.0.0-rc4,Eric Engestrom,Or 27.0.0 final.

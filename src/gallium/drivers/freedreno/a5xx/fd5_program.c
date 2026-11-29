@@ -100,7 +100,6 @@ emit_stream_out(struct fd_ringbuffer *ring, const struct ir3_shader_variant *v,
                 struct ir3_shader_linkage *l)
 {
    const struct ir3_stream_output_info *strmout = &v->stream_output;
-   unsigned ncomp[PIPE_MAX_SO_BUFFERS] = {0};
    unsigned prog[align(l->max_loc, 2) / 2];
 
    memset(prog, 0, sizeof(prog));
@@ -109,8 +108,6 @@ emit_stream_out(struct fd_ringbuffer *ring, const struct ir3_shader_variant *v,
       const struct ir3_stream_output *out = &strmout->output[i];
       gl_varying_slot slot = out->location;
       unsigned idx;
-
-      ncomp[out->output_buffer] += out->num_components;
 
       /* linkage map sorted by order frag shader wants things, so
        * a bit less ideal here..
@@ -141,18 +138,18 @@ emit_stream_out(struct fd_ringbuffer *ring, const struct ir3_shader_variant *v,
    OUT_PKT7(ring, CP_CONTEXT_REG_BUNCH, 12 + (2 * ARRAY_SIZE(prog)));
    OUT_RING(ring, REG_A5XX_VPC_SO_BUF_CNTL);
    OUT_RING(ring, A5XX_VPC_SO_BUF_CNTL_ENABLE |
-                     COND(ncomp[0] > 0, A5XX_VPC_SO_BUF_CNTL_BUF0) |
-                     COND(ncomp[1] > 0, A5XX_VPC_SO_BUF_CNTL_BUF1) |
-                     COND(ncomp[2] > 0, A5XX_VPC_SO_BUF_CNTL_BUF2) |
-                     COND(ncomp[3] > 0, A5XX_VPC_SO_BUF_CNTL_BUF3));
-   OUT_RING(ring, REG_A5XX_VPC_SO_NCOMP(0));
-   OUT_RING(ring, ncomp[0]);
-   OUT_RING(ring, REG_A5XX_VPC_SO_NCOMP(1));
-   OUT_RING(ring, ncomp[1]);
-   OUT_RING(ring, REG_A5XX_VPC_SO_NCOMP(2));
-   OUT_RING(ring, ncomp[2]);
-   OUT_RING(ring, REG_A5XX_VPC_SO_NCOMP(3));
-   OUT_RING(ring, ncomp[3]);
+                     COND(strmout->stride[0] > 0, A5XX_VPC_SO_BUF_CNTL_BUF0) |
+                     COND(strmout->stride[1] > 0, A5XX_VPC_SO_BUF_CNTL_BUF1) |
+                     COND(strmout->stride[2] > 0, A5XX_VPC_SO_BUF_CNTL_BUF2) |
+                     COND(strmout->stride[3] > 0, A5XX_VPC_SO_BUF_CNTL_BUF3));
+   OUT_RING(ring, REG_A5XX_VPC_SO_BUFFER_STRIDE(0));
+   OUT_RING(ring, strmout->stride[0]);
+   OUT_RING(ring, REG_A5XX_VPC_SO_BUFFER_STRIDE(1));
+   OUT_RING(ring, strmout->stride[1]);
+   OUT_RING(ring, REG_A5XX_VPC_SO_BUFFER_STRIDE(2));
+   OUT_RING(ring, strmout->stride[2]);
+   OUT_RING(ring, REG_A5XX_VPC_SO_BUFFER_STRIDE(3));
+   OUT_RING(ring, strmout->stride[3]);
    OUT_RING(ring, REG_A5XX_VPC_SO_CNTL);
    OUT_RING(ring, A5XX_VPC_SO_CNTL_ENABLE);
    for (unsigned i = 0; i < ARRAY_SIZE(prog); i++) {
@@ -244,23 +241,120 @@ next_regid(uint32_t reg, uint32_t increment)
    else
       return regid(63, 0);
 }
+
+static void
+set_interp_mode(uint32_t *vinterp, unsigned loc,
+                enum a5xx_varying_interp_mode mode)
+{
+   vinterp[loc / 16] |= mode << ((loc % 16) * 2);
+}
+
+/* Whether the VS has stream output outputs: */
+static bool
+streams_out(const struct stage *s)
+{
+   return s[VS].v->stream_output.num_outputs > 0;
+}
+
+/* The VS outputs as the VPC lays them out: the varyings the FS reads, then
+ * stream output, then position, point size and the clip distances the FS
+ * does not read.
+ */
+struct vs_link {
+   struct ir3_shader_linkage l;
+   uint32_t varmask[4]; /* the FS's varyings, before stream output */
+   uint8_t pos_loc, psize_loc, clip0_loc, clip1_loc;
+};
+
+static void
+link_vs(const struct fd5_emit *emit, const struct stage *s, struct vs_link *vl)
+{
+   uint32_t pos_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_POS);
+   uint32_t psize_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_PSIZ);
+   uint32_t clip0_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_CLIP_DIST0);
+   uint32_t clip1_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_CLIP_DIST1);
+   uint8_t clip_cull_mask = s[VS].v->clip_mask | s[VS].v->cull_mask;
+   struct ir3_shader_linkage *l = &vl->l;
+
+   /* If we have streamout, link against the real FS in the binning program,
+    * rather than the dummy FS used for binning pass state, to ensure the
+    * OUTLOC's match.  Depending on whether we end up doing sysmem or gmem, the
+    * actual streamout could happen with either the binning pass or draw pass
+    * program, so both must lay out the outputs the same way:
+    */
+   const struct ir3_shader_variant *link_fs = s[FS].v;
+   if (streams_out(s) && emit->binning_pass)
+      link_fs = emit->prog->fs;
+   memset(vl, 0, sizeof(*vl));
+   ir3_link_shaders(l, s[VS].v, link_fs, true);
+   memcpy(vl->varmask, l->varmask, sizeof(vl->varmask));
+
+   vl->clip0_loc = l->clip0_loc;
+   vl->clip1_loc = l->clip1_loc;
+   vl->psize_loc = ~0;
+
+   /* Add stream out outputs after computing the VPC_VAR_DISABLE bitmask. */
+   ir3_link_stream_out(l, s[VS].v);
+
+   /* a5xx appends pos/psize to end of the linkage map: */
+   vl->pos_loc = l->max_loc;
+   if (VALIDREG(pos_regid))
+      ir3_link_add(l, VARYING_SLOT_POS, pos_regid, 0xf, l->max_loc);
+
+   if (VALIDREG(psize_regid)) {
+      vl->psize_loc = l->max_loc;
+      ir3_link_add(l, VARYING_SLOT_PSIZ, psize_regid, 0x1, l->max_loc);
+   }
+
+   /* Handle the case where clip/cull distances aren't read by the FS. Make
+    * sure to avoid adding an output with an empty writemask if the user
+    * disables all the clip distances in the API so that the slot is unused.
+    */
+   if (vl->clip0_loc == 0xff && VALIDREG(clip0_regid) &&
+       (clip_cull_mask & 0xf) != 0) {
+      vl->clip0_loc = l->max_loc;
+      ir3_link_add(l, VARYING_SLOT_CLIP_DIST0, clip0_regid,
+                   clip_cull_mask & 0xf, l->max_loc);
+   }
+
+   if (vl->clip1_loc == 0xff && VALIDREG(clip1_regid) &&
+       (clip_cull_mask >> 4) != 0) {
+      vl->clip1_loc = l->max_loc;
+      ir3_link_add(l, VARYING_SLOT_CLIP_DIST1, clip1_regid,
+                   clip_cull_mask >> 4, l->max_loc);
+   }
+}
+
+/* Re-enable stream output without re-emitting the program. */
+void
+fd5_program_emit_streamout(struct fd_ringbuffer *ring, struct fd5_emit *emit)
+{
+   struct stage s[MAX_STAGES];
+   struct vs_link vl;
+
+   setup_stages(emit, s);
+   /* the binning pass does not stream out, see fd5_program_emit(): */
+   if (!streams_out(s) || emit->binning_pass)
+      return;
+
+   link_vs(emit, s, &vl);
+   emit_stream_out(ring, s[VS].v, &vl.l);
+}
+
 void
 fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
                  struct fd5_emit *emit)
 {
    struct stage s[MAX_STAGES];
-   uint32_t pos_regid, psize_regid, color_regid[8];
+   uint32_t color_regid[8];
    uint32_t face_regid, coord_regid, zwcoord_regid, samp_id_regid,
       samp_mask_regid;
-   uint32_t ij_regid[IJ_COUNT], vertex_regid, instance_regid, clip0_regid,
-      clip1_regid;
+   uint32_t ij_regid[IJ_COUNT], vertex_regid, instance_regid;
    enum a3xx_threadsize fssz;
-   uint8_t psize_loc = ~0, pos_loc = 0;
    int i, j;
 
    setup_stages(emit, s);
 
-   bool do_streamout = (s[VS].v->stream_output.num_outputs > 0);
    uint8_t clip_mask = s[VS].v->clip_mask,
            cull_mask = s[VS].v->cull_mask;
    uint8_t clip_cull_mask = clip_mask | cull_mask;
@@ -275,10 +369,6 @@ fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
 
    fssz = (s[FS].i->double_threadsize) ? FOUR_QUADS : TWO_QUADS;
 
-   pos_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_POS);
-   psize_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_PSIZ);
-   clip0_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_CLIP_DIST0);
-   clip1_regid = ir3_find_output_regid(s[VS].v, VARYING_SLOT_CLIP_DIST1);
    vertex_regid =
       ir3_find_sysval_regid(s[VS].v, SYSTEM_VALUE_VERTEX_ID_ZERO_BASE);
    instance_regid = ir3_find_sysval_regid(s[VS].v, SYSTEM_VALUE_INSTANCE_ID);
@@ -409,57 +499,19 @@ fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
          A5XX_SP_VS_CTRL_REG0_BRANCHSTACK(ir3_shader_branchstack_hw(s[VS].v)) |
          COND(s[VS].v->need_pixlod, A5XX_SP_VS_CTRL_REG0_PIXLODENABLE));
 
-   /* If we have streamout, link against the real FS in the binning program,
-    * rather than the dummy FS used for binning pass state, to ensure the
-    * OUTLOC's match.  Depending on whether we end up doing sysmem or gmem, the
-    * actual streamout could happen with either the binning pass or draw pass
-    * program, but the same streamout stateobj is used in either case:
-    */
-   const struct ir3_shader_variant *link_fs = s[FS].v;
-   if (do_streamout && emit->binning_pass)
-      link_fs = emit->prog->fs;
-   struct ir3_shader_linkage l = {0};
-   ir3_link_shaders(&l, s[VS].v, link_fs, true);
-
-   uint8_t clip0_loc = l.clip0_loc;
-   uint8_t clip1_loc = l.clip1_loc;
+   struct vs_link vl;
+   link_vs(emit, s, &vl);
+   struct ir3_shader_linkage *l = &vl.l;
+   uint8_t clip0_loc = vl.clip0_loc;
+   uint8_t clip1_loc = vl.clip1_loc;
+   uint8_t pos_loc = vl.pos_loc;
+   uint8_t psize_loc = vl.psize_loc;
 
    OUT_PKT4(ring, REG_A5XX_VPC_VAR_DISABLE(0), 4);
-   OUT_RING(ring, ~l.varmask[0]); /* VPC_VAR[0].DISABLE */
-   OUT_RING(ring, ~l.varmask[1]); /* VPC_VAR[1].DISABLE */
-   OUT_RING(ring, ~l.varmask[2]); /* VPC_VAR[2].DISABLE */
-   OUT_RING(ring, ~l.varmask[3]); /* VPC_VAR[3].DISABLE */
-
-   /* Add stream out outputs after computing the VPC_VAR_DISABLE bitmask. */
-   ir3_link_stream_out(&l, s[VS].v);
-
-   /* a5xx appends pos/psize to end of the linkage map: */
-   pos_loc = l.max_loc;
-   if (VALIDREG(pos_regid))
-      ir3_link_add(&l, VARYING_SLOT_POS, pos_regid, 0xf, l.max_loc);
-
-   if (VALIDREG(psize_regid)) {
-      psize_loc = l.max_loc;
-      ir3_link_add(&l, VARYING_SLOT_PSIZ, psize_regid, 0x1, l.max_loc);
-   }
-
-   /* Handle the case where clip/cull distances aren't read by the FS. Make
-    * sure to avoid adding an output with an empty writemask if the user
-    * disables all the clip distances in the API so that the slot is unused.
-    */
-   if (clip0_loc == 0xff && VALIDREG(clip0_regid) &&
-       (clip_cull_mask & 0xf) != 0) {
-      clip0_loc = l.max_loc;
-      ir3_link_add(&l, VARYING_SLOT_CLIP_DIST0, clip0_regid,
-                   clip_cull_mask & 0xf, l.max_loc);
-   }
-
-   if (clip1_loc == 0xff && VALIDREG(clip1_regid) &&
-       (clip_cull_mask >> 4) != 0) {
-      clip1_loc = l.max_loc;
-      ir3_link_add(&l, VARYING_SLOT_CLIP_DIST1, clip1_regid,
-                   clip_cull_mask >> 4, l.max_loc);
-   }
+   OUT_RING(ring, ~vl.varmask[0]); /* VPC_VAR[0].DISABLE */
+   OUT_RING(ring, ~vl.varmask[1]); /* VPC_VAR[1].DISABLE */
+   OUT_RING(ring, ~vl.varmask[2]); /* VPC_VAR[2].DISABLE */
+   OUT_RING(ring, ~vl.varmask[3]); /* VPC_VAR[3].DISABLE */
 
    /* If we have stream-out, we use the full shader for binning
     * pass, rather than the optimized binning pass one, so that we
@@ -467,34 +519,34 @@ fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
     * state should always be derived from the non-binning pass
     * program:
     */
-   if (do_streamout && !emit->binning_pass)
-      emit_stream_out(ring, s[VS].v, &l);
+   if (streams_out(s) && !emit->binning_pass)
+      emit_stream_out(ring, s[VS].v, l);
 
-   for (i = 0, j = 0; (i < 16) && (j < l.cnt); i++) {
+   for (i = 0, j = 0; (i < 16) && (j < l->cnt); i++) {
       uint32_t reg = 0;
 
       OUT_PKT4(ring, REG_A5XX_SP_VS_OUT_REG(i), 1);
 
-      reg |= A5XX_SP_VS_OUT_REG_A_REGID(l.var[j].regid);
-      reg |= A5XX_SP_VS_OUT_REG_A_COMPMASK(l.var[j].compmask);
+      reg |= A5XX_SP_VS_OUT_REG_A_REGID(l->var[j].regid);
+      reg |= A5XX_SP_VS_OUT_REG_A_COMPMASK(l->var[j].compmask);
       j++;
 
-      reg |= A5XX_SP_VS_OUT_REG_B_REGID(l.var[j].regid);
-      reg |= A5XX_SP_VS_OUT_REG_B_COMPMASK(l.var[j].compmask);
+      reg |= A5XX_SP_VS_OUT_REG_B_REGID(l->var[j].regid);
+      reg |= A5XX_SP_VS_OUT_REG_B_COMPMASK(l->var[j].compmask);
       j++;
 
       OUT_RING(ring, reg);
    }
 
-   for (i = 0, j = 0; (i < 8) && (j < l.cnt); i++) {
+   for (i = 0, j = 0; (i < 8) && (j < l->cnt); i++) {
       uint32_t reg = 0;
 
       OUT_PKT4(ring, REG_A5XX_SP_VS_VPC_DST_REG(i), 1);
 
-      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC0(l.var[j++].loc);
-      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC1(l.var[j++].loc);
-      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC2(l.var[j++].loc);
-      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC3(l.var[j++].loc);
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC0(l->var[j++].loc);
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC1(l->var[j++].loc);
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC2(l->var[j++].loc);
+      reg |= A5XX_SP_VS_VPC_DST_REG_OUTLOC3(l->var[j++].loc);
 
       OUT_RING(ring, reg);
    }
@@ -509,14 +561,14 @@ fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
    OUT_RING(ring, COND(s[VS].v->writes_psize, A5XX_PC_PRIM_VTX_CNTL_PSIZE));
 
    OUT_PKT4(ring, REG_A5XX_SP_PRIMITIVE_CNTL, 1);
-   OUT_RING(ring, A5XX_SP_PRIMITIVE_CNTL_VSOUT(l.cnt));
+   OUT_RING(ring, A5XX_SP_PRIMITIVE_CNTL_VSOUT(l->cnt));
 
    OUT_PKT4(ring, REG_A5XX_VPC_CNTL_0, 1);
-   OUT_RING(ring, A5XX_VPC_CNTL_0_STRIDE_IN_VPC(l.max_loc) |
+   OUT_RING(ring, A5XX_VPC_CNTL_0_STRIDE_IN_VPC(l->max_loc) |
                      COND(s[FS].v->total_in > 0, A5XX_VPC_CNTL_0_VARYING) |
                      0x10000); // XXX
 
-   fd5_context(ctx)->max_loc = l.max_loc;
+   fd5_context(ctx)->max_loc = l->max_loc;
 
    if (emit->binning_pass) {
       OUT_PKT4(ring, REG_A5XX_SP_FS_OBJ_START, 2);
@@ -665,13 +717,19 @@ fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
 
          uint32_t inloc = s[FS].v->inputs[j].inloc;
 
-         if (s[FS].v->inputs[j].flat ||
-             (s[FS].v->inputs[j].rasterflat && emit->rasterflat)) {
+         gl_varying_slot slot = (gl_varying_slot)s[FS].v->inputs[j].slot;
+         if (slot == VARYING_SLOT_LAYER || slot == VARYING_SLOT_VIEWPORT) {
+            if (ir3_find_output(s[VS].v, slot) < 0 && (compmask & 0x1))
+               set_interp_mode(vinterp, inloc, INTERP_ZERO);
+            else
+               set_interp_mode(vinterp, inloc, INTERP_FLAT);
+         } else if (s[FS].v->inputs[j].flat ||
+                    (s[FS].v->inputs[j].rasterflat && emit->rasterflat)) {
             uint32_t loc = inloc;
 
             for (i = 0; i < 4; i++) {
                if (compmask & (1 << i)) {
-                  vinterp[loc / 16] |= 1 << ((loc % 16) * 2);
+                  set_interp_mode(vinterp, loc, INTERP_FLAT);
                   // flatshade[loc / 32] |= 1 << (loc % 32);
                   loc++;
                }
@@ -697,13 +755,11 @@ fd5_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring,
                loc++;
             }
             if (compmask & 0x4) {
-               /* .z <- 0.0f */
-               vinterp[loc / 16] |= 0b10 << ((loc % 16) * 2);
+               set_interp_mode(vinterp, loc, INTERP_ZERO);
                loc++;
             }
             if (compmask & 0x8) {
-               /* .w <- 1.0f */
-               vinterp[loc / 16] |= 0b11 << ((loc % 16) * 2);
+               set_interp_mode(vinterp, loc, INTERP_ONE);
                loc++;
             }
          }

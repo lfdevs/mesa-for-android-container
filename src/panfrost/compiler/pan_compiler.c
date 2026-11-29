@@ -260,8 +260,7 @@ pan_shader_update_info(struct pan_shader_info *info, nir_shader *s,
                        unsigned arch)
 {
    info->stage = s->info.stage;
-   info->contains_barrier =
-      s->info.uses_memory_barrier || s->info.uses_control_barrier;
+   info->contains_barrier = s->info.uses_control_barrier;
    info->separable = s->info.separate_shader;
 
    switch (info->stage) {
@@ -522,24 +521,29 @@ void
 pan_disassemble(FILE *fp, const void *code, size_t size, uint64_t gpu_id,
                 bool verbose)
 {
-#ifdef WITH_PANFROST_DISASSEMBLE
-   if (pan_arch(gpu_id) >= 9) {
-#ifdef WITH_PANFROST_RUST
-      kraid_disassemble(fp, code, size, verbose, pan_arch(gpu_id));
-#else
-      disassemble_valhall(fp, (const uint64_t *)code, size, verbose);
-#endif
-   }
-   else if (pan_arch(gpu_id) >= 6)
-      disassemble_bifrost(fp, code, size, verbose);
-   else {
+   if (pan_arch(gpu_id) >= 6) {
+      pan_disassemble_bi(fp, code, size, pan_arch(gpu_id), verbose);
+   } else {
       unsigned quirks = midgard_get_quirks(pan_prod_id(gpu_id));
       disassemble_midgard(fp, code, size, quirks, verbose);
    }
+}
+
+void
+pan_disassemble_bi(FILE *fp, const void *code, size_t size, unsigned arch,
+                   bool verbose)
+{
+   assert(arch >= 6);
+
+   if (arch >= 9) {
+#ifdef WITH_PANFROST_RUST
+      kraid_disassemble(fp, code, size, verbose, arch);
 #else
-   fprintf(fp, "Disassembler disabled, enable it with "
-               "-Dpanfrost-disassemble=true\n");
+      disassemble_valhall(fp, (const uint64_t *)code, size, verbose);
 #endif
+   } else {
+      disassemble_bifrost(fp, code, size, verbose);
+   }
 }
 
 /*

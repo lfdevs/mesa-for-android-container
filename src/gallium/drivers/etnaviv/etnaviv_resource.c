@@ -32,11 +32,11 @@
 #include "etnaviv_rs.h"
 #include "etnaviv_screen.h"
 #include "etnaviv_translate.h"
+#include "etnaviv_yuv.h"
 
 #include "layout/eil_format.h"
 #include "util/box.h"
 #include "util/detect_arch.h"
-#include "util/hash_table.h"
 #include "util/u_inlines.h"
 #include "util/u_memory.h"
 #include "util/u_transfer_helper.h"
@@ -111,6 +111,13 @@ etna_resource_is_render_compatible(struct pipe_screen *pscreen,
 
    if (rsc->layout == ETNA_LAYOUT_LINEAR) {
       if (!VIV_FEATURE(screen, ETNA_FEATURE_LINEAR_PE))
+         return false;
+
+      /* Nothing undoes the PE's R/B swap for linear buffers. */
+      if (translate_pe_format_rb_swap(rsc->base.format, screen))
+         return false;
+
+      if (util_format_get_blocksizebits(rsc->base.format) == 64)
          return false;
 
       if (VIV_FEATURE(screen, ETNA_FEATURE_FAST_CLEAR)) {
@@ -668,6 +675,37 @@ etna_resource_alloc_border_shadow(struct pipe_context *pctx,
    return res->border ? etna_resource(res->border) : NULL;
 }
 
+/* The YUV tiler reads linear planes, one resource per plane like an import. */
+static struct pipe_resource *
+etna_resource_alloc_planar(struct pipe_screen *pscreen,
+                           const struct pipe_resource *templat)
+{
+   struct pipe_resource chroma = *templat;
+   struct pipe_resource *prsc;
+
+   chroma.format = PIPE_FORMAT_R8G8_UNORM;
+   chroma.width0 = DIV_ROUND_UP(templat->width0, 2);
+   chroma.height0 = DIV_ROUND_UP(templat->height0, 2);
+   chroma.next = NULL;
+
+   prsc = etna_resource_alloc(pscreen, ETNA_LAYOUT_LINEAR,
+                              DRM_FORMAT_MOD_LINEAR, templat);
+   if (!prsc)
+      return NULL;
+
+   prsc->next = etna_resource_alloc(pscreen, ETNA_LAYOUT_LINEAR,
+                                    DRM_FORMAT_MOD_LINEAR, &chroma);
+   if (!prsc->next) {
+      pipe_resource_reference(&prsc, NULL);
+      return NULL;
+   }
+
+   /* An import starts at one, so the first sample refreshes the shadow. */
+   etna_resource_level_mark_changed(&etna_resource(prsc)->levels[0]);
+
+   return prsc;
+}
+
 static struct pipe_resource *
 etna_resource_create(struct pipe_screen *pscreen,
                      const struct pipe_resource *templat)
@@ -677,6 +715,9 @@ etna_resource_create(struct pipe_screen *pscreen,
 
    if (templat->target == PIPE_BUFFER)
       return etna_buffer_resource_alloc(pscreen, templat);
+
+   if (etna_format_needs_yuv_tiler(templat->format))
+      return etna_resource_alloc_planar(pscreen, templat);
 
    /* At this point we don't know if the resource will be used as a texture,
     * render target, or both, because gallium sets the bits whenever possible
@@ -822,8 +863,16 @@ etna_resource_create_modifiers(struct pipe_screen *pscreen,
 {
    struct etna_screen *screen = etna_screen(pscreen);
    struct pipe_resource tmpl = *templat;
-   uint64_t modifier = select_best_modifier(screen, templat, modifiers, count);
+   uint64_t modifier;
 
+   if (etna_format_needs_yuv_tiler(templat->format)) {
+      for (int i = 0; i < count; i++)
+         if (modifiers[i] == DRM_FORMAT_MOD_LINEAR)
+            return etna_resource_alloc_planar(pscreen, templat);
+      return NULL;
+   }
+
+   modifier = select_best_modifier(screen, templat, modifiers, count);
    if (modifier == DRM_FORMAT_MOD_INVALID)
       return NULL;
 
@@ -1155,40 +1204,44 @@ etna_resource_get_param(struct pipe_screen *pscreen,
    }
 }
 
+static inline struct etna_bo *
+etna_pipe_resource_bo(struct pipe_resource *prsc)
+{
+   if (prsc->target == PIPE_BUFFER)
+      return etna_buffer_resource(prsc)->bo;
+
+   return etna_resource(prsc)->bo;
+}
+
 void
 etna_resource_used(struct etna_context *ctx, struct pipe_resource *prsc,
                    enum etna_resource_status status)
 {
-   struct hash_entry *entry;
-   uint32_t hash;
-
    if (!prsc)
       return;
 
-   hash = _mesa_hash_pointer(prsc);
-   entry = _mesa_hash_table_search_pre_hashed(ctx->pending_resources,
-                                              hash, prsc);
+   struct util_dynarray *pending = &ctx->pending_status;
+   uint32_t handle = etna_bo_handle(etna_pipe_resource_bo(prsc));
+   unsigned count = util_dynarray_num_elements(pending, uint8_t);
 
-   if (entry) {
-      enum etna_resource_status tmp = (uintptr_t)entry->data;
-      tmp |= status;
-      entry->data = (void *)(uintptr_t)tmp;
-   } else {
-      _mesa_hash_table_insert_pre_hashed(ctx->pending_resources, hash, prsc,
-                                         (void *)(uintptr_t)status);
+   if (unlikely(handle >= count)) {
+      if (!util_dynarray_grow_zero(pending, uint8_t, handle + 1 - count))
+         return;
    }
+
+   *util_dynarray_element(pending, uint8_t, handle) |= status;
 }
 
 enum etna_resource_status
 etna_resource_status(struct etna_context *ctx, struct pipe_resource *prsc)
 {
-   struct hash_entry *entry = _mesa_hash_table_search(ctx->pending_resources,
-                                                      prsc);
+   const struct util_dynarray *pending = &ctx->pending_status;
+   uint32_t handle = etna_bo_handle(etna_pipe_resource_bo(prsc));
 
-   if (entry)
-      return (enum etna_resource_status)(uintptr_t)entry->data;
-   else
+   if (handle >= util_dynarray_num_elements(pending, uint8_t))
       return 0;
+
+   return *util_dynarray_element(pending, uint8_t, handle);
 }
 
 bool

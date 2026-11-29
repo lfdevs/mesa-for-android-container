@@ -763,7 +763,7 @@ static struct ac_pc_block_base gfx11_GCEA = {
    .gpu_block = GCEA,
    .name = "GCEA",
    .distribution = AC_PC_GLOBAL_BLOCK,
-   .num_counters = 3,
+   .num_counters = 1,
 
    .select0 = gfx11_GCEA_select0,
    .select1 = gfx11_GCEA_select1,
@@ -778,30 +778,24 @@ static struct ac_pc_block_base gfx11_GCEA = {
    .spm_block_select = AC_SPM_GLOBAL_BLOCK_GCEA,
 };
 
-/* SQ_WQP */
+/* SQ_WGP has 16 select registers but only 8 32-bit counters, and counter N
+ * accumulates the event chosen by select 2N. The odd selects only feed SPM.
+ */
 static unsigned gfx11_SQ_WGP_select0[] = {
    R_036700_SQ_PERFCOUNTER0_SELECT,
-   R_036704_SQ_PERFCOUNTER1_SELECT,
    R_036708_SQ_PERFCOUNTER2_SELECT,
-   R_03670C_SQ_PERFCOUNTER3_SELECT,
    R_036710_SQ_PERFCOUNTER4_SELECT,
-   R_036714_SQ_PERFCOUNTER5_SELECT,
    R_036718_SQ_PERFCOUNTER6_SELECT,
-   R_03671C_SQ_PERFCOUNTER7_SELECT,
    R_036720_SQ_PERFCOUNTER8_SELECT,
-   R_036724_SQ_PERFCOUNTER9_SELECT,
    R_036728_SQ_PERFCOUNTER10_SELECT,
-   R_03672C_SQ_PERFCOUNTER11_SELECT,
    R_036730_SQ_PERFCOUNTER12_SELECT,
-   R_036734_SQ_PERFCOUNTER13_SELECT,
    R_036738_SQ_PERFCOUNTER14_SELECT,
-   R_03673C_SQ_PERFCOUNTER15_SELECT,
 };
 static struct ac_pc_block_base gfx11_SQ_WGP = {
    .gpu_block = SQ_WGP,
    .name = "SQ_WGP",
    .distribution = AC_PC_PER_SHADER_ARRAY,
-   .num_counters = 16,
+   .num_counters = 8,
    .flags = AC_PC_BLOCK_SE | AC_PC_BLOCK_SHADER,
 
    .select0 = gfx11_SQ_WGP_select0,
@@ -847,6 +841,15 @@ static unsigned gfx11_MCVML2_select1[] = {
    R_037488_GCVML2_PERFCOUNTER2_0_SELECT1,
    R_03748C_GCVML2_PERFCOUNTER2_1_SELECT1,
 };
+/* The two LO registers come before the two HI registers. */
+static unsigned gfx11_MCVML2_counters[] = {
+   R_035380_GCVML2_PERFCOUNTER2_0_LO,
+   R_035384_GCVML2_PERFCOUNTER2_1_LO,
+};
+static unsigned gfx11_MCVML2_counters_hi[] = {
+   R_035388_GCVML2_PERFCOUNTER2_0_HI,
+   R_03538C_GCVML2_PERFCOUNTER2_1_HI,
+};
 static unsigned gfx11_MCVML2_cfg[] = {
    R_0374C0_GCMC_VM_L2_PERFCOUNTER0_CFG,
    R_0374C4_GCMC_VM_L2_PERFCOUNTER1_CFG,
@@ -861,11 +864,13 @@ static struct ac_pc_block_base gfx11_MCVML2 = {
    .gpu_block = MCVML2,
    .name = "MCVML2",
    .distribution = AC_PC_GLOBAL_BLOCK,
-   .num_counters = 10,
+   .num_counters = 2,
 
    .select0 = gfx11_MCVML2_select0,
    .select1 = gfx11_MCVML2_select1,
    .counter0_lo = R_035380_GCVML2_PERFCOUNTER2_0_LO,
+   .counters = gfx11_MCVML2_counters,
+   .counters_hi = gfx11_MCVML2_counters_hi,
 
    .cfg_cntl = R_0374E0_GCMC_VM_L2_PERFCOUNTER_RSLT_CNTL,
    .cfg_regs = gfx11_MCVML2_cfg,
@@ -909,7 +914,7 @@ static struct ac_pc_block_base gfx11_GUS = {
    .gpu_block = GUS,
    .name = "GUS",
    .distribution = AC_PC_GLOBAL_BLOCK,
-   .num_counters = 3,
+   .num_counters = 1,
 
    .select0 = gfx11_GUS_select0,
    .select1 = gfx11_GUS_select1,
@@ -970,6 +975,7 @@ static struct ac_pc_block_base gfx11_GESE = {
    .name = "GESE",
    .distribution = AC_PC_PER_SHADER_ENGINE,
    .num_counters = 4,
+   .flags = AC_PC_BLOCK_SE,
 
    .select0 = gfx11_GESE_select0,
    .select1 = gfx11_GESE_select1,

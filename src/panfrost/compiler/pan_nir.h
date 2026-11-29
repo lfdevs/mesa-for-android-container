@@ -99,7 +99,8 @@ pan_nir_load_va_buf_size_el(nir_builder *b, nir_def *handle)
 {
    nir_def *size = pan_nir_load_va_desc(b, 1, 32, handle, 1 * 4);
    nir_def *stride = pan_nir_load_va_desc(b, 1, 32, handle, 4 * 4);
-   return nir_udiv(b, size, stride);
+   nir_def *zero = nir_imm_int(b, 0);
+   return nir_bcsel(b, nir_ieq(b, size, zero), zero, nir_udiv(b, size, stride));
 }
 
 static inline nir_def *
@@ -252,6 +253,7 @@ bool pan_nir_lower_fs_inputs(nir_shader *shader, unsigned arch,
                              const struct pan_varying_layout *varying_layout,
                              struct pan_shader_info *info);
 
+bool pan_nir_lower_trig(nir_shader *shader);
 bool pan_nir_lower_helper_invocation(nir_shader *shader);
 bool pan_nir_lower_sample_pos(nir_shader *shader);
 bool pan_nir_remove_xfb(nir_shader *nir);
@@ -355,7 +357,8 @@ bool pan_nir_lower_framebuffer(nir_shader *shader,
                                unsigned blend_shader_nr_samples,
                                bool broken_ld_special);
 
-bool pan_nir_lower_fs_outputs(nir_shader *shader, bool skip_atest,
+bool pan_nir_lower_fs_outputs(nir_shader *shader, bool skip_atest, unsigned arch,
+                              const struct pan_model *model,
                               unsigned fragcolor_nr_cbufs);
 
 uint32_t pan_nir_collect_noperspective_varyings_fs(nir_shader *s);

@@ -1944,7 +1944,8 @@ radv_enc_qp_map_input(struct radv_cmd_buffer *cmd_buffer, const struct VkVideoEn
    if (!(enc_info->flags & VK_VIDEO_ENCODE_WITH_QUANTIZATION_DELTA_MAP_BIT_KHR) || !qp_map)
       return;
 
-   const uint64_t va_in = qp_map->bindings[0].addr;
+   const uint64_t va_in = qp_map->bindings[0].addr + qp_map->planes[0].surface.u.gfx9.surf_offset +
+                          qp_map_view->vk.base_array_layer * qp_map->planes[0].surface.u.gfx9.surf_slice_size;
    radv_cs_add_buffer(device->ws, cs->b, qp_map->bindings[0].bo);
 
    const uint64_t va_out =
@@ -2001,7 +2002,8 @@ radv_enc_qp_map(struct radv_cmd_buffer *cmd_buffer, const struct VkVideoEncodeIn
          const uint32_t qp_map_type =
             rc_method == RENCODE_RATE_CONTROL_METHOD_NONE ? RENCODE_QP_MAP_TYPE_DELTA : RENCODE_QP_MAP_TYPE_MAP_PA;
          radv_cs_add_buffer(device->ws, cmd_buffer->cs->b, qp_map->bindings[0].bo);
-         const uint64_t va = qp_map->bindings[0].addr;
+         const uint64_t va = qp_map->bindings[0].addr + qp_map->planes[0].surface.u.gfx9.surf_offset +
+                             qp_map_view->vk.base_array_layer * qp_map->planes[0].surface.u.gfx9.surf_slice_size;
          RADEON_ENC_CS(qp_map_type);
          RADEON_ENC_CS(va >> 32);
          RADEON_ENC_CS(va & 0xffffffff);
@@ -2863,16 +2865,30 @@ radv_enc_av1_obu_instruction(struct radv_cmd_buffer *cmd_buffer, const VkVideoEn
       uint32_t min_log2_tiles = MAX2(min_log2_tile_cols, radv_enc_av1_tile_log2(64 * 36, sb_rows * sb_cols));
       uint32_t tile_cols_log2 = radv_enc_av1_tile_log2(1, av1_state->tile_config.num_tile_cols);
       uint32_t tile_rows_log2 = radv_enc_av1_tile_log2(1, av1_state->tile_config.num_tile_rows);
+      uint32_t max_log2_tile_cols = radv_enc_av1_tile_log2(1, MIN2(sb_cols, 64));
+      uint32_t max_log2_tile_rows = radv_enc_av1_tile_log2(1, MIN2(sb_rows, 64));
 
       radv_enc_code_fixed_bits(cmd_buffer, av1_state->tile_config.uniform_tile_spacing, 1);
       if (av1_state->tile_config.uniform_tile_spacing) {
-         for (unsigned i = min_log2_tile_cols; i < tile_cols_log2; i++)
-            radv_enc_code_fixed_bits(cmd_buffer, 1, 1);
-         radv_enc_code_fixed_bits(cmd_buffer, 0, 1);
+         uint32_t log2val = min_log2_tile_cols;
+         while (log2val < max_log2_tile_cols) {
+            uint32_t increment_tile_cols_log2 = log2val < tile_cols_log2 ? 1 : 0;
+            radv_enc_code_fixed_bits(cmd_buffer, increment_tile_cols_log2, 1);
+            if (increment_tile_cols_log2 == 1)
+               log2val++;
+            else
+               break;
+         }
 
-         for (unsigned i = min_log2_tiles - tile_cols_log2; i < tile_rows_log2; i++)
-            radv_enc_code_fixed_bits(cmd_buffer, 1, 1);
-         radv_enc_code_fixed_bits(cmd_buffer, 0, 1);
+         log2val = min_log2_tiles > tile_cols_log2 ? min_log2_tiles - tile_cols_log2 : 0;
+         while (log2val < max_log2_tile_rows) {
+            uint32_t increment_tile_rows_log2 = log2val < tile_rows_log2 ? 1 : 0;
+            radv_enc_code_fixed_bits(cmd_buffer, increment_tile_rows_log2, 1);
+            if (increment_tile_rows_log2 == 1)
+               log2val++;
+            else
+               break;
+         }
       } else {
          uint32_t widest_tile_sb = 0;
          uint32_t start_sb = 0;
@@ -3011,8 +3027,7 @@ radv_vcn_encode_video(struct radv_cmd_buffer *cmd_buffer, const VkVideoEncodeInf
    if (pdev->enc_hw_ver >= RADV_VIDEO_ENC_HW_5)
       radv_enc_qp_map_input(cmd_buffer, enc_info);
 
-   if (pdev->enc_hw_ver >= RADV_VIDEO_ENC_HW_2)
-      radv_vcn_sq_header(cs, &cmd_buffer->video.sq, RADEON_VCN_ENGINE_TYPE_ENCODE);
+   radv_vcn_sq_header(cs, &cmd_buffer->video.sq, RADEON_VCN_ENGINE_TYPE_ENCODE);
 
    const struct VkVideoInlineQueryInfoKHR *inline_queries = NULL;
    if (vid->vk.flags & VK_VIDEO_SESSION_CREATE_INLINE_QUERIES_BIT_KHR) {
@@ -3108,13 +3123,10 @@ radv_vcn_encode_video(struct radv_cmd_buffer *cmd_buffer, const VkVideoEncodeInf
 
    *enc->p_task_size = enc->total_task_size;
 
-   if (pdev->enc_hw_ver >= RADV_VIDEO_ENC_HW_2) {
-      radv_vcn_sq_tail(cs, &cmd_buffer->video.sq);
-      if (feedback_query_va &&
-          pdev->info.video_caps.queue[AMD_IP_VCN_ENC].write_memory == AC_VIDEO_WRITE_MEMORY_SUPPORT_FULL)
-         ac_emit_video_write_memory(cs->b, &pdev->info, cs->hw_ip, feedback_query_va + cmd_buffer->video.status_offset,
-                                    1);
-   }
+   radv_vcn_sq_tail(cs, &cmd_buffer->video.sq);
+   if (feedback_query_va &&
+       pdev->info.video_caps.queue[AMD_IP_VCN_ENC].write_memory == AC_VIDEO_WRITE_MEMORY_SUPPORT_FULL)
+      ac_emit_video_write_memory(cs->b, &pdev->info, cs->hw_ip, feedback_query_va + cmd_buffer->video.status_offset, 1);
 }
 
 void
@@ -3132,7 +3144,6 @@ void
 radv_video_enc_control_video_coding(struct radv_cmd_buffer *cmd_buffer, const VkVideoCodingControlInfoKHR *control_info)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
-   struct radv_physical_device *pdev = radv_device_physical(device);
    struct radv_video_session *vid = cmd_buffer->video.vid;
 
    bool session_init = false;
@@ -3282,8 +3293,7 @@ radv_video_enc_control_video_coding(struct radv_cmd_buffer *cmd_buffer, const Vk
 
    radeon_check_space(device->ws, cmd_buffer->cs->b, 256);
 
-   if (pdev->enc_hw_ver >= RADV_VIDEO_ENC_HW_2)
-      radv_vcn_sq_header(cmd_buffer->cs, &cmd_buffer->video.sq, RADEON_VCN_ENGINE_TYPE_ENCODE);
+   radv_vcn_sq_header(cmd_buffer->cs, &cmd_buffer->video.sq, RADEON_VCN_ENGINE_TYPE_ENCODE);
 
    radv_enc_session_info(cmd_buffer);
    cmd_buffer->video.enc.total_task_size = 0;
@@ -3314,8 +3324,7 @@ radv_video_enc_control_video_coding(struct radv_cmd_buffer *cmd_buffer, const Vk
 
    *cmd_buffer->video.enc.p_task_size = cmd_buffer->video.enc.total_task_size;
 
-   if (pdev->enc_hw_ver >= RADV_VIDEO_ENC_HW_2)
-      radv_vcn_sq_tail(cmd_buffer->cs, &cmd_buffer->video.sq);
+   radv_vcn_sq_tail(cmd_buffer->cs, &cmd_buffer->video.sq);
 }
 
 void
@@ -3645,7 +3654,7 @@ radv_video_get_encode_session_memory_requirements(struct radv_device *device, st
                                                   VkVideoSessionMemoryRequirementsKHR *pMemoryRequirements)
 {
    struct radv_physical_device *pdev = radv_device_physical(device);
-   uint32_t memory_type_bits = (1u << pdev->memory_properties.memoryTypeCount) - 1;
+   uint32_t memory_type_bits = device->memory_types_allowed;
 
    VK_OUTARRAY_MAKE_TYPED(VkVideoSessionMemoryRequirementsKHR, out, pMemoryRequirements, pMemoryRequirementsCount);
 
@@ -3663,10 +3672,11 @@ radv_video_get_encode_session_memory_requirements(struct radv_device *device, st
          m->memoryBindIndex = RADV_BIND_ENCODE_AV1_CDF_STORE;
          m->memoryRequirements.size = VCN_ENC_AV1_DEFAULT_CDF_SIZE;
          m->memoryRequirements.alignment = 0;
-         m->memoryRequirements.memoryTypeBits = 0;
+         m->memoryRequirements.memoryTypeBits = memory_type_bits;
+
          for (unsigned i = 0; i < pdev->memory_properties.memoryTypeCount; i++)
-            if (pdev->memory_properties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
-               m->memoryRequirements.memoryTypeBits |= (1 << i);
+            if (!(pdev->memory_properties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+               m->memoryRequirements.memoryTypeBits &= ~(1u << i);
       }
    }
 
@@ -3696,7 +3706,7 @@ radv_video_get_encode_session_memory_requirements(struct radv_device *device, st
       vk_outarray_append_typed(VkVideoSessionMemoryRequirementsKHR, &out, m)
       {
          m->memoryBindIndex = RADV_BIND_ENCODE_QP_MAP;
-         m->memoryRequirements.size = map_width * map_height * sizeof(int16_t);
+         m->memoryRequirements.size = ALIGN_POT(map_width, 2) * map_height * sizeof(int16_t);
          m->memoryRequirements.alignment = 0;
          m->memoryRequirements.memoryTypeBits = memory_type_bits;
       }

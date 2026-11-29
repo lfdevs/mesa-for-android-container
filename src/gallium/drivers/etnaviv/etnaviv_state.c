@@ -203,6 +203,24 @@ etna_fb_rt_ts_mask(struct etna_context *ctx,
 }
 
 static void
+etna_fb_shadow_linear_cbufs(struct pipe_context *pctx,
+                            const struct pipe_framebuffer_state *fb)
+{
+   if (!fb->zsbuf.texture)
+      return;
+
+   for (unsigned i = 0; i < fb->nr_cbufs; i++) {
+      if (!fb->cbufs[i].texture)
+         continue;
+
+      struct etna_resource *rsc = etna_resource(fb->cbufs[i].texture);
+
+      if (!rsc->render && rsc->layout == ETNA_LAYOUT_LINEAR)
+         etna_resource_alloc_render_shadow(pctx, &rsc->base);
+   }
+}
+
+static void
 etna_set_framebuffer_state(struct pipe_context *pctx,
                            const struct pipe_framebuffer_state *fb)
 {
@@ -219,6 +237,8 @@ etna_set_framebuffer_state(struct pipe_context *pctx,
    util_copy_framebuffer_state(&ctx->framebuffer_s.base, fb);
 
    memset(cs, 0, sizeof(struct compiled_framebuffer_state));
+
+   etna_fb_shadow_linear_cbufs(pctx, fb);
 
    /* Set up TS as well. Warning: this state is used by both the RS and PE */
    uint32_t ts_mem_config = 0;
@@ -435,7 +455,10 @@ etna_set_framebuffer_state(struct pipe_context *pctx,
 
       assert(res->layout &ETNA_LAYOUT_BIT_TILE); /* Cannot render to linear surfaces */
 
-      uint32_t depth_format = translate_depth_format(surf->format);
+      const struct eil_format *entry = eil_get_format_entry(surf->format);
+      assert(entry->has_zs);
+      uint8_t depth_format = entry->zs;
+
       unsigned depth_bits =
          depth_format == VIVS_PE_DEPTH_CONFIG_DEPTH_FORMAT_D16 ? 16 : 24;
       bool depth_supertiled = (res->layout & ETNA_LAYOUT_BIT_SUPER) != 0;
@@ -752,7 +775,8 @@ etna_vertex_elements_state_create(struct pipe_context *pctx,
       unsigned buffer_idx = elements[idx].vertex_buffer_index;
       unsigned element_size = util_format_get_blocksize(elements[idx].src_format);
       unsigned end_offset = elements[idx].src_offset + element_size;
-      uint32_t format_type, normalize;
+      uint8_t format_type;
+      uint32_t normalize;
 
       if (nonconsecutive)
          start_offset = elements[idx].src_offset;

@@ -121,8 +121,10 @@ struct spill_block {
 struct spill_ctx {
    jay_function *func;
 
-   /* Register file being spilled and its associated control flow graph */
-   enum jay_file file, cfg;
+   /* Register file being spilled, its associated control flow graph and the
+    * register file we spill to.
+    */
+   enum jay_file file, cfg, target;
 
    /* Set of values whose file equals file */
    BITSET_WORD *in_file;
@@ -190,19 +192,17 @@ remap_inst(struct spill_ctx *ctx, struct hash_table_u64 *remap, jay_inst *I)
 static inline jay_def
 jay_def_spilled(struct spill_ctx *ctx, unsigned index)
 {
-   return jay_scalar(ctx->file == FLAG ? UGPR :
-                     ctx->file == UGPR ? GPR :
-                                         MEM,
-                     index + ctx->n);
+   return jay_scalar(ctx->target, 32, index + ctx->n);
 }
 
 static bool
 can_remat(jay_inst *I)
 {
-   return I->op == JAY_OPCODE_MOV &&
-          jay_is_imm(I->src[0]) &&
-          !jay_uses_flag(I) &&
-          jay_num_values(I->dst) == 1;
+   return (I->op == JAY_OPCODE_MOV &&
+           jay_is_imm(I->src[0]) &&
+           !jay_uses_flag(I) &&
+           jay_num_values(I->dst) == 1) ||
+          I->op == JAY_OPCODE_UNDEF;
 }
 
 static void
@@ -215,7 +215,8 @@ ensure_spilled(struct spill_ctx *ctx, unsigned node)
 
       if (!BITSET_TEST(ctx->remat, node)) {
          jay_builder b = jay_init_builder(ctx->func, cursor);
-         jay_MOV(&b, jay_def_spilled(ctx, node), jay_scalar(ctx->file, node));
+         jay_MOV(&b, jay_def_spilled(ctx, node),
+                 jay_scalar(ctx->file, 32, node));
       }
 
       ctx->spill_block[node] = NULL;
@@ -229,7 +230,7 @@ insert_reload(struct spill_ctx *ctx,
               unsigned node)
 {
    jay_builder b = jay_init_builder(ctx->func, cursor);
-   jay_def new_def = jay_alloc_def(&b, ctx->file, 1);
+   jay_def new_def = jay_alloc_def(&b, ctx->file, 32, 1);
 
    if (BITSET_TEST(ctx->remat, node)) {
       jay_inst *I = ctx->defs[node];
@@ -251,15 +252,15 @@ insert_reload(struct spill_ctx *ctx,
           */
          bool initialize = jay_is_null(sb->active_lane_x4);
          if (initialize)
-            sb->active_lane_x4 = jay_alloc_def(&b, UGPR, 1);
+            sb->active_lane_x4 = jay_alloc_def(&b, UGPR, 32, 1);
 
          jay_SHUFFLE(&b, JAY_TYPE_U32, new_def, spilled, sb->active_lane_x4);
 
          if (initialize) {
             jay_builder init =
                jay_init_builder(ctx->func, jay_before_block(block));
-            jay_def ballot = jay_alloc_def(&init, FLAG, 1);
-            jay_def lane = jay_alloc_def(&init, UGPR, 1);
+            jay_def ballot = jay_alloc_def(&init, FLAG, 32, 1);
+            jay_def lane = jay_alloc_def(&init, UGPR, 32, 1);
 
             jay_inst *mov = jay_MOV(&init, jay_null(), 1);
             jay_set_conditional_mod(&init, mov, ballot, GEN_CONDITION_NE);
@@ -560,7 +561,7 @@ min_algorithm(struct spill_ctx *ctx,
       ctx->ip += inst_cycles(I);
 
       if (jay_debug & JAY_DBG_PRINTDEMAND) {
-         printf("(SP) %u: ", ctx->nW);
+         fprintf(stderr, "(SP) %u: ", ctx->nW);
          jay_print_inst(stderr, ctx->func, I);
       }
    }
@@ -774,7 +775,7 @@ add_phi(struct spill_ctx *ctx,
    if (!trivial) {
       /* If the value differs across predecessors, insert a phi for it. */
       jay_builder b = jay_init_builder(ctx->func, jay_before_block(succ));
-      jay_def def = jay_alloc_def(&b, ctx->file, 1);
+      jay_def def = jay_alloc_def(&b, ctx->file, 32, 1);
       jay_PHI_DST(&b, ctx->file == FLAG ? JAY_TYPE_U1 : JAY_TYPE_U32, def);
       remapped = jay_index(def);
 
@@ -782,7 +783,8 @@ add_phi(struct spill_ctx *ctx,
          b.cursor = jay_after_block_logical(*pred);
 
          uint32_t src = lookup_remap(ctx->blocks[(*pred)->index].remap, node);
-         jay_PHI_SRC_u32(&b, jay_scalar(ctx->file, src ? src : node), remapped);
+         jay_PHI_SRC_u32(&b, jay_scalar(ctx->file, 32, src ? src : node),
+                         remapped);
       }
    }
 
@@ -793,16 +795,21 @@ add_phi(struct spill_ctx *ctx,
 }
 
 void
-jay_spill(jay_function *func, enum jay_file file, unsigned k)
+jay_spill(jay_function *f, enum jay_file file, enum jay_file target, unsigned l)
 {
+   /* If the demand is already below the limit, there's nothing to spill */
+   if (f->demand[file] <= l) {
+      return;
+   }
+
    /* insert_reload needs a UGPR temporary */
-   k -= (file == UGPR) ? 1 : 0;
+   unsigned k = l - ((file == UGPR) ? 1 : 0);
 
    void *memctx = ralloc_context(NULL);
    void *linctx = linear_context(memctx);
-   struct spill_ctx ctx = { .func = func, .k = k };
+   struct spill_ctx ctx = { .func = f, .k = k, .target = target };
 
-   ctx.n = func->ssa_alloc;
+   ctx.n = f->ssa_alloc;
    ctx.file = file;
    ctx.cfg = file == GPR ? GPR : UGPR;
    ctx.in_file = BITSET_LINEAR_ZALLOC(linctx, ctx.n);
@@ -811,10 +818,9 @@ jay_spill(jay_function *func, enum jay_file file, unsigned k)
    ctx.spill_block = linear_zalloc_array(linctx, jay_block *, ctx.n);
    ctx.next_uses = linear_alloc_array(linctx, dist_t, ctx.n);
    ctx.candidates = linear_alloc_array(linctx, struct next_use, ctx.n);
-   ctx.blocks =
-      linear_zalloc_array(linctx, struct spill_block, func->num_blocks);
+   ctx.blocks = linear_zalloc_array(linctx, struct spill_block, f->num_blocks);
 
-   jay_foreach_inst_in_func(func, block, I) {
+   jay_foreach_inst_in_func(f, block, I) {
       jay_foreach_dst_index(I, dst, idx) {
          ctx.defs[idx] = I;
          ctx.spill_block[idx] = block;
@@ -830,7 +836,7 @@ jay_spill(jay_function *func, enum jay_file file, unsigned k)
    }
 
    /* Don't remat phi sources since it ends up worse in practice */
-   jay_foreach_block(func, block) {
+   jay_foreach_block(f, block) {
       jay_foreach_phi_src_in_block(block, phi) {
          BITSET_CLEAR(ctx.remat, jay_index(phi->src[0]));
       }
@@ -846,9 +852,9 @@ jay_spill(jay_function *func, enum jay_file file, unsigned k)
    global_next_use_distances(&ctx, memctx);
 
    /* Reserve a memory variable for every regular variable */
-   func->ssa_alloc *= 2;
+   f->ssa_alloc *= 2;
 
-   jay_foreach_block(func, block) {
+   jay_foreach_block(f, block) {
       ctx.nW = 0;
       ctx.ip = 0;
 
@@ -903,7 +909,7 @@ jay_spill(jay_function *func, enum jay_file file, unsigned k)
             }
          }
 
-         jay_foreach_block_from(func, loop_head, inside) {
+         jay_foreach_block_from(f, loop_head, inside) {
             bool is_break_block = true;
             jay_foreach_successor(inside, succ, file) {
                is_break_block &= (*succ)->index > block->index;
@@ -935,6 +941,18 @@ jay_spill(jay_function *func, enum jay_file file, unsigned k)
    ralloc_free(memctx);
 
    /* We've inserted invalid dead phis, clean them up. */
-   jay_opt_dead_code(func->shader);
-   jay_validate(func->shader, "spill");
+   jay_opt_dead_code(f->shader);
+   jay_validate(f->shader, "spill");
+
+   /* ...and finally recalculate demands for the caller */
+   jay_compute_liveness(f);
+   jay_calculate_last_use(f);
+   jay_calculate_register_demands(f);
+
+   if (f->demand[file] > l) {
+      fprintf(stderr, "file %u limit %u but demand %u\n", file, k,
+              f->demand[file]);
+      fflush(stderr);
+      UNREACHABLE("spiller bug");
+   }
 }

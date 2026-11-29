@@ -791,7 +791,7 @@ static bool si_texture_get_handle(struct pipe_screen *screen, struct pipe_contex
    uint64_t modifier = DRM_FORMAT_MOD_INVALID;
    bool flush = false;
 
-   ctx = threaded_context_unwrap_sync(ctx);
+   ctx = pipe_get_driver_context(threaded_context_unwrap_sync(ctx));
    sctx = ctx ? (struct si_context *)ctx : si_get_aux_context(sscreen, &sscreen->aux_context.general);
 
    if (resource->target != PIPE_BUFFER) {
@@ -1190,6 +1190,13 @@ static struct si_texture *si_texture_create_object(struct pipe_screen *screen,
 
    if (tex->surface.flags & RADEON_SURF_TC_COMPATIBLE_HTILE) {
       assert(sscreen->info.gfx_level < GFX12);
+
+      if (sscreen->info.gfx_level >= GFX10) {
+         tex->htile_pipe_misaligned =
+            ac_surface_is_meta_pipe_misaligned(&sscreen->info, tex->surface.bpe,
+                                               base->nr_storage_samples, util_num_layers(base, 0),
+                                               true);
+      }
 
       /* On GFX8, HTILE uses different tiling depending on the TC_COMPATIBLE_HTILE
        * setting, so we have to enable it if we enabled it at allocation.
@@ -2145,7 +2152,8 @@ static void *si_texture_transfer_map(struct pipe_context *ctx, struct pipe_resou
    if (tex->buffer.b.b.flags & SI_RESOURCE_AUX_PLANE)
       return NULL;
 
-   if ((tex->buffer.flags & RADEON_FLAG_ENCRYPTED) && usage & PIPE_MAP_READ)
+   if ((tex->buffer.flags & RADEON_FLAG_ENCRYPTED) &&
+       (usage & PIPE_MAP_READ || !sctx->is_gfx_queue))
       return NULL;
 
    if (tex->is_depth || tex->buffer.flags & RADEON_FLAG_SPARSE) {
@@ -2554,16 +2562,10 @@ void si_init_screen_texture_functions(struct si_screen *sscreen)
    sscreen->b.get_sparse_texture_virtual_page_size =
       si_get_sparse_texture_virtual_page_size;
 
-   /* By not setting it the frontend will fall back to non-modifier create,
-    * which works around some applications using modifiers that are not
-    * allowed in combination with lack of error reporting in
-    * gbm_dri_surface_create */
-   if (sscreen->info.kernel_has_modifiers) {
-      sscreen->b.resource_create_with_modifiers = si_texture_create_with_modifiers;
-      sscreen->b.query_dmabuf_modifiers = si_query_dmabuf_modifiers;
-      sscreen->b.is_dmabuf_modifier_supported = si_is_dmabuf_modifier_supported;
-      sscreen->b.get_dmabuf_modifier_planes = si_get_dmabuf_modifier_planes;
-   }
+   sscreen->b.resource_create_with_modifiers = si_texture_create_with_modifiers;
+   sscreen->b.query_dmabuf_modifiers = si_query_dmabuf_modifiers;
+   sscreen->b.is_dmabuf_modifier_supported = si_is_dmabuf_modifier_supported;
+   sscreen->b.get_dmabuf_modifier_planes = si_get_dmabuf_modifier_planes;
 }
 
 void si_init_context_texture_functions(struct si_context *sctx)

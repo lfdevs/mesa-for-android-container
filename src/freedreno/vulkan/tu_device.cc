@@ -9,6 +9,13 @@
 
 #include "tu_device.h"
 
+#ifdef MAJOR_IN_MKDEV
+#include <sys/mkdev.h>
+#endif
+#ifdef MAJOR_IN_SYSMACROS
+#include <sys/sysmacros.h>
+#endif
+
 #include "drm-uapi/drm_fourcc.h"
 #include "git_sha1.h"
 #include "perfcntrs/freedreno_perfcntr.h"
@@ -50,7 +57,7 @@
 #include "wsi_common.h"
 #endif
 
-#if DETECT_OS_ANDROID
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
 #include <vndk/hardware_buffer.h>
 #endif
 
@@ -78,18 +85,16 @@ static void
 tu_physical_device_compiler_options_init(struct tu_physical_device *device,
                                          struct tu_instance *instance)
 {
-   /* D3D12 texel buffer range emulation requires the resbase instruction, which appeared in 7xx. */
-   if (fd_dev_gen(&device->dev_id) >= 7) {
-      if (device->info->props.max_texel_buffer_range_elements < TU_D3D12_MAX_TEXEL_BUFFER_ELEMENTS) {
-         assert(fd_dev_gen(&device->dev_id) == 7);
-         device->compiler_options.enable_texel_buffer_emulation =
-            instance->drirc.misc.enable_texel_buffer_emulation;
-      }
-      if (device->info->props.max_storage_buffer_range_bytes < TU_D3D12_MAX_STORAGE_BUFFER_RANGE_BYTES) {
-         assert(fd_dev_gen(&device->dev_id) == 7);
-         device->compiler_options.enable_ssbo_emulation =
-            instance->drirc.misc.enable_ssbo_emulation;
-      }
+   /* D3D12 texel buffer and SSBO range emulation. Without resbase the
+    * buffer size is read from the descriptor set memory.
+    */
+   if (device->info->props.max_texel_buffer_range_elements < TU_D3D12_MAX_TEXEL_BUFFER_ELEMENTS) {
+      assert(fd_dev_gen(&device->dev_id) <= 7);
+      device->compiler_options.enable_texel_buffer_emulation = instance->drirc.misc.enable_texel_buffer_emulation;
+   }
+   if (device->info->props.max_storage_buffer_range_bytes < TU_D3D12_MAX_STORAGE_BUFFER_RANGE_BYTES) {
+      assert(fd_dev_gen(&device->dev_id) <= 7);
+      device->compiler_options.enable_ssbo_emulation = instance->drirc.misc.enable_ssbo_emulation;
    }
 
    device->compiler_options.allow_oob_indirect_ubo_loads =
@@ -214,6 +219,7 @@ get_device_extensions(const struct tu_physical_device *device,
    bool has_raytracing =
       device->info->props.has_ray_intersection &&
       (!device->info->props.has_sw_fuse || device->has_raytracing);
+   bool has_calibrated_timestamps = device->info->props.has_persistent_counter && device->has_gpu_timestamp;
 
    *ext = (struct vk_device_extension_table) { .table = {
       .KHR_8bit_storage = device->info->props.storage_8bit,
@@ -221,7 +227,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_acceleration_structure = has_raytracing,
       .KHR_bind_memory2 = true,
       .KHR_buffer_device_address = true,
-      .KHR_calibrated_timestamps = device->info->props.has_persistent_counter,
+      .KHR_calibrated_timestamps = has_calibrated_timestamps,
       .KHR_compute_shader_derivatives = true,
       .KHR_copy_commands2 = true,
       .KHR_create_renderpass2 = true,
@@ -290,6 +296,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .KHR_shader_float_controls = true,
       .KHR_shader_float_controls2 = true,
       .KHR_shader_integer_dot_product = true,
+      .KHR_shader_maximal_reconvergence = device->info->props.has_getfiberid,
       .KHR_shader_non_semantic_info = true,
       .KHR_shader_quad_control = device->info->props.has_getfiberid,
       .KHR_shader_relaxed_extended_instruction = true,
@@ -318,7 +325,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_attachment_feedback_loop_dynamic_state = true,
       .EXT_attachment_feedback_loop_layout = true,
       .EXT_border_color_swizzle = true,
-      .EXT_calibrated_timestamps = device->info->props.has_persistent_counter,
+      .EXT_calibrated_timestamps = has_calibrated_timestamps,
       .EXT_color_write_enable = true,
       .EXT_conditional_rendering = true,
       .EXT_conservative_rasterization = device->info->chip >= 7,
@@ -375,7 +382,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .EXT_pipeline_creation_cache_control = true,
       .EXT_pipeline_creation_feedback = true,
 #ifdef TU_USE_WSI_PLATFORM
-      .EXT_present_timing = device->info->props.has_persistent_counter,
+      .EXT_present_timing = has_calibrated_timestamps,
 #endif
       .EXT_primitive_restart_index = true,
       .EXT_primitive_topology_list_restart = true,
@@ -434,7 +441,7 @@ get_device_extensions(const struct tu_physical_device *device,
       .QCOM_rotated_copy_commands = true,
       .VALVE_buffer_device_address_allocation_alignment =
          device->has_iova_align,
-      .VALVE_fragment_density_map_layered = true,
+      .VALVE_fragment_density_map_layered = device->info->props.has_hw_multiview,
       .VALVE_mutable_descriptor_type = true,
    } };
 }
@@ -504,8 +511,8 @@ tu_get_features(struct tu_physical_device *pdevice,
 
    /* Vulkan 1.1 */
    features->storageBuffer16BitAccess            = pdevice->info->props.storage_16bit;
-   features->uniformAndStorageBuffer16BitAccess  = false;
-   features->storagePushConstant16               = false;
+   features->uniformAndStorageBuffer16BitAccess  = pdevice->info->props.storage_16bit;
+   features->storagePushConstant16               = true;
    features->storageInputOutput16                = false;
    features->multiview                           = true;
    /* Multiview + GS seems to hang on a6xx. We also don't yet support the
@@ -525,8 +532,8 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->samplerMirrorClampToEdge            = true;
    features->drawIndirectCount                   = true;
    features->storageBuffer8BitAccess             = pdevice->info->props.storage_8bit;
-   features->uniformAndStorageBuffer8BitAccess   = false;
-   features->storagePushConstant8                = false;
+   features->uniformAndStorageBuffer8BitAccess   = pdevice->info->props.storage_8bit;
+   features->storagePushConstant8                = true;
    features->shaderBufferInt64Atomics =
       pdevice->info->props.has_64b_ssbo_atomics;
    features->shaderSharedInt64Atomics            = false;
@@ -570,7 +577,7 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->vulkanMemoryModel                   = true;
    features->vulkanMemoryModelDeviceScope        = true;
    features->vulkanMemoryModelAvailabilityVisibilityChains = true;
-   features->shaderOutputViewportIndex           = true;
+   features->shaderOutputViewportIndex           = pdevice->info->props.has_hw_multiview;
    features->shaderOutputLayer                   = true;
    features->subgroupBroadcastDynamicId          = true;
 
@@ -664,6 +671,9 @@ tu_get_features(struct tu_physical_device *pdevice,
 
    /* VK_KHR_shader_float_controls2 */
    features->shaderFloatControls2 = true;
+
+   /* VK_KHR_shader_maximal_reconvergence */
+   features->shaderMaximalReconvergence = pdevice->info->props.has_getfiberid;
 
    /* VK_KHR_shader_quad_control */
    features->shaderQuadControl = pdevice->info->props.has_getfiberid;
@@ -933,7 +943,7 @@ tu_get_features(struct tu_physical_device *pdevice,
    features->textureBlockMatch = pdevice->vk.supported_extensions.QCOM_image_processing;
 
    /* VK_VALVE_fragment_density_map_layered */
-   features->fragmentDensityMapLayered = true;
+   features->fragmentDensityMapLayered = pdevice->info->props.has_hw_multiview;
 
    /* VK_EXT_dynamic_rendering_unused_attachments */
    features->dynamicRenderingUnusedAttachments = true;
@@ -1640,7 +1650,8 @@ tu_get_properties(struct tu_physical_device *pdevice,
    };
 
    /* VK_VALVE_fragment_density_map_layered */
-   props->maxFragmentDensityMapLayers = MAX_VIEWS;
+   props->maxFragmentDensityMapLayers =
+      pdevice->info->props.has_hw_multiview ? MAX_VIEWS : 1;
 
    /* VK_QCOM_image_processing */
    props->maxWeightFilterPhases = 1024;
@@ -1829,6 +1840,17 @@ tu_physical_device_init(struct tu_physical_device *device,
       device->memory.type_count++;
    }
 
+   /* kgsl leaves local_major/minor zeroed, which is fine as it only ever
+    * exposes a single device.
+    */
+   device->memory_budget = vk_memory_budget_acquire(
+      makedev(device->local_major, device->local_minor));
+   if (!device->memory_budget) {
+      result = vk_startup_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+                                 "memory budget alloc fail");
+      goto fail_free_name;
+   }
+
    /* Provide fallback UBWC config values if the kernel doesn't support
     * providing them. This should match what the kernel programs.
     */
@@ -1856,7 +1878,7 @@ tu_physical_device_init(struct tu_physical_device *device,
                                     NULL, NULL, NULL, /* We set up extensions later */
                                     &dispatch_table);
    if (result != VK_SUCCESS)
-      goto fail_free_name;
+      goto fail_release_budget;
 
    get_device_extensions(device, &device->vk.supported_extensions);
    tu_get_features(device, &device->vk.supported_features);
@@ -1896,7 +1918,7 @@ tu_physical_device_init(struct tu_physical_device *device,
    if (result != VK_SUCCESS) {
       vk_startup_errorf(instance, result, "WSI init failure");
       vk_physical_device_finish(&device->vk);
-      goto fail_free_name;
+      goto fail_release_budget;
    }
 #endif
 
@@ -1914,6 +1936,8 @@ tu_physical_device_init(struct tu_physical_device *device,
 
    return VK_SUCCESS;
 
+fail_release_budget:
+   vk_memory_budget_release(device->memory_budget);
 fail_free_name:
    vk_free(&instance->vk.alloc, const_cast<char *>(device->name));
    return result;
@@ -1935,6 +1959,8 @@ tu_physical_device_finish(struct tu_physical_device *device)
 
    disk_cache_destroy(device->vk.disk_cache);
    vk_free(&device->instance->vk.alloc, const_cast<char *>(device->name));
+
+   vk_memory_budget_release(device->memory_budget);
 
    vk_physical_device_finish(&device->vk);
 }
@@ -2186,7 +2212,7 @@ tu_GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice pdev,
       case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT: {
          VkPhysicalDeviceMemoryBudgetPropertiesEXT *memory_budget_props =
             static_cast<VkPhysicalDeviceMemoryBudgetPropertiesEXT *>(ext);
-         memory_budget_props->heapUsage[0] = p_atomic_read(&physical_device->heap.used);
+         memory_budget_props->heapUsage[0] = vk_memory_budget_used(physical_device->memory_budget, 0);
          memory_budget_props->heapBudget[0] = tu_get_budget_memory(physical_device, memory_budget_props->heapUsage[0]);
 
          /* The heapBudget and heapUsage values must be zero for array elements
@@ -2342,10 +2368,11 @@ tu_trace_read_ts(struct u_trace_context *utctx,
    struct tu_u_trace_submission_data *submission_data =
       static_cast<struct tu_u_trace_submission_data *>(flush_data);
 
-   /* Only need to stall on results for the first entry: */
-   if (offset_B == 0) {
+   if (!submission_data->submission_complete) {
       tu_queue_wait_fence(submission_data->queue, submission_data->fence,
                           1000000000);
+      submission_data->submission_complete = true;
+      tu_device_trace_submission_complete(device, submission_data);
    }
 
    uint64_t *ts = reinterpret_cast<uint64_t *>(
@@ -2441,8 +2468,8 @@ tu_create_copy_timestamp_cs(struct tu_u_trace_submission_data *submission_data,
             &device->vk.alloc, sizeof(struct tu_copy_timestamp_data), 8,
             VK_SYSTEM_ALLOCATION_SCOPE_DEVICE));
 
-      tu_cs_init(&submission_data->timestamp_copy_data->cs, device,
-                 TU_CS_MODE_GROW, cs_size, "trace copy timestamp cs");
+      tu_cs_init_ib1(&submission_data->timestamp_copy_data->cs, device,
+                     TU_CS_MODE_GROW, cs_size, "trace copy timestamp cs");
       u_trace_init(&submission_data->timestamp_copy_data->trace,
                    &device->trace_context);
    }
@@ -2573,10 +2600,10 @@ tu_u_trace_submission_data_finish(
       }
    }
 
-   if (submission_data->kgsl_timestamp_bo.bo) {
+   if (submission_data->kgsl.timestamp_bo.bo) {
       mtx_lock(&device->kgsl_profiling_mutex);
       tu_suballoc_bo_free(&device->kgsl_profiling_suballoc,
-                        &submission_data->kgsl_timestamp_bo);
+                        &submission_data->kgsl.timestamp_bo);
       mtx_unlock(&device->kgsl_profiling_mutex);
    }
 
@@ -2792,6 +2819,24 @@ tu_device_get_timestamp(struct vk_device *vk_device, uint64_t *timestamp)
    struct tu_device *dev = container_of(vk_device, struct tu_device, vk);
    const int ret = tu_device_get_gpu_timestamp(dev, timestamp);
    return ret == 0 ? VK_SUCCESS : VK_ERROR_UNKNOWN;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+tu_GetCalibratedTimestampsKHR(VkDevice _device,
+                              uint32_t timestampCount,
+                              const VkCalibratedTimestampInfoKHR *pTimestampInfos,
+                              uint64_t *pTimestamps,
+                              uint64_t *pMaxDeviation)
+{
+   VK_FROM_HANDLE(tu_device, dev, _device);
+
+   VkResult result =
+      tu_device_get_calibrated_timestamps(dev, timestampCount, pTimestampInfos, pTimestamps, pMaxDeviation);
+   if (result == VK_ERROR_FEATURE_NOT_PRESENT) {
+      return vk_common_GetCalibratedTimestampsKHR(_device, timestampCount, pTimestampInfos, pTimestamps, pMaxDeviation);
+   }
+
+   return result;
 }
 
 static void
@@ -3067,8 +3112,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
       &device->pipeline_suballoc, device, 128 * 1024,
       static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_GPU_READ_ONLY |
                                           TU_BO_ALLOC_ALLOW_DUMP |
-                                          TU_BO_ALLOC_INTERNAL_RESOURCE |
-                                          tu_bo_ib_flags(device)),
+                                          TU_BO_ALLOC_INTERNAL_RESOURCE),
       "pipeline_suballoc");
    if (is_kgsl(physical_device->instance)) {
       tu_bo_suballocator_init(&device->kgsl_profiling_suballoc, device,
@@ -3084,7 +3128,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
       &device->vis_stream_suballocator, device,
       getpagesize(),
       static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_INTERNAL_RESOURCE |
-                                          TU_BO_ALLOC_ALLOW_DUMP),
+                                          TU_BO_ALLOC_ALLOW_DUMP |
+                                          tu_bo_ib1_flags(device)),
       "vis_stream_suballoc");
 
    result = tu_bo_init_new(
@@ -3162,6 +3207,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
        * from 0 to 31. One of these will be picked up at cmd submit time
        * when the perf query is executed.
        */
+      tu_cs_init_ib1(&device->perfcntrs_pass_cs, device,
+                     TU_CS_MODE_SUB_STREAM, 32 * 3, "perfcntrs pass cs");
 
       device->perfcntrs_pass_cs_entries =
          static_cast<struct tu_cs_entry *>(calloc(32, sizeof(struct tu_cs_entry)));
@@ -3174,7 +3221,8 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
       for (unsigned i = 0; i < 32; i++) {
          struct tu_cs sub_cs;
 
-         result = tu_cs_begin_sub_stream(&device->sub_cs, 3, &sub_cs);
+         result = tu_cs_begin_sub_stream(&device->perfcntrs_pass_cs, 3,
+                                         &sub_cs);
          if (result != VK_SUCCESS) {
             vk_startup_errorf(device->instance, result,
                   "failed to allocate commands streams");
@@ -3185,7 +3233,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
          tu_cs_emit_pkt7(&sub_cs, CP_WAIT_FOR_ME, 0);
 
          device->perfcntrs_pass_cs_entries[i] =
-            tu_cs_end_sub_stream(&device->sub_cs, &sub_cs);
+            tu_cs_end_sub_stream(&device->perfcntrs_pass_cs, &sub_cs);
       }
    }
 
@@ -3303,6 +3351,7 @@ fail_autotune:
 fail_prepare_perfcntrs_pass_cs:
    free(device->perfcntrs_pass_cs_entries);
 fail_perfcntrs_pass_entries_alloc:
+   tu_cs_finish(&device->perfcntrs_pass_cs);
    tu_cs_finish(&device->sub_cs);
    vk_pipeline_cache_destroy(device->mem_cache, &device->vk.alloc);
 fail_pipeline_cache:
@@ -3390,6 +3439,7 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 
    tu_cs_finish(&device->sub_cs);
 
+   tu_cs_finish(&device->perfcntrs_pass_cs);
    free(device->perfcntrs_pass_cs_entries);
 
    if (device->dbg_cmdbuf_stomp_cs) {
@@ -3552,9 +3602,8 @@ static VkResult
 tu_add_to_heap(struct tu_device *dev, struct tu_bo *bo)
 {
    struct tu_memory_heap *mem_heap = &dev->physical_device->heap;
-   uint64_t mem_heap_used = p_atomic_add_return(&mem_heap->used, bo->size);
-   if (mem_heap_used > mem_heap->size) {
-      p_atomic_add(&mem_heap->used, -bo->size);
+   if (!vk_memory_budget_try_add(dev->physical_device->memory_budget, 0,
+                                 bo->size, mem_heap->size)) {
       tu_bo_finish(dev, bo);
       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
                        "Out of heap memory");
@@ -3647,7 +3696,8 @@ _tu_destroy_memory(struct tu_device *device,
                   struct tu_device_memory *mem)
 {
    if (mem->bo) {
-      p_atomic_add(&device->physical_device->heap.used, -mem->bo->size);
+      vk_memory_budget_sub(device->physical_device->memory_budget, 0,
+                           mem->bo->size);
       tu_bo_finish(device, mem->bo);
    }
 
@@ -3716,7 +3766,8 @@ tu_AllocateMemory(VkDevice _device,
    assert(pAllocateInfo->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
 
    struct tu_memory_heap *mem_heap = &device->physical_device->heap;
-   uint64_t mem_heap_used = p_atomic_read(&mem_heap->used);
+   uint64_t mem_heap_used =
+      vk_memory_budget_used(device->physical_device->memory_budget, 0);
    if (mem_heap_used > mem_heap->size)
       return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
 
@@ -3772,7 +3823,7 @@ tu_AllocateMemory(VkDevice _device,
          close(fd_info->fd);
       }
    } else if (mem->vk.ahardware_buffer) {
-#if DETECT_OS_ANDROID
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
       const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
       assert(handle->numFds > 0);
       size_t size = lseek(handle->data[0], 0, SEEK_END);

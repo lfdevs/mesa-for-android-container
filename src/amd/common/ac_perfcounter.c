@@ -7,6 +7,7 @@
 #include "ac_gpu_info.h"
 #include "ac_perfcounter.h"
 #include "ac_spm.h"
+#include "ac_cmdbuf.h"
 
 #include "util/u_memory.h"
 #include "util/macros.h"
@@ -573,6 +574,8 @@ static struct ac_pc_block_gfxdescr groups_gfx9[] = {
    {&cik_CPC, 35},
 };
 
+#define G_REG_SEL(x)   ((x) & 0xFFFF)
+
 struct ac_pc_block *ac_lookup_counter(const struct ac_perfcounters *pc,
                                       unsigned index, unsigned *base_gid,
                                       unsigned *sub_index)
@@ -788,6 +791,9 @@ bool ac_init_perfcounters(const struct radeon_info *info,
          case TCP:
             block->num_scoped_instances = MAX2(1, info->max_good_cu_per_sa);
             break;
+         case SQ_WGP:
+            block->num_scoped_instances = MAX2(1, info->max_good_cu_per_sa / 2);
+            break;
          case DMA:
             block->num_scoped_instances = MIN2(2, info->ip[AMD_IP_SDMA].num_queues);
             break;
@@ -885,4 +891,117 @@ struct ac_pc_block *ac_pc_get_block(const struct ac_perfcounters *pc,
       }
    }
    return NULL;
+}
+
+void
+ac_pc_emit_shaders(enum amd_gfx_level gfx_level, struct ac_cmdbuf *cs, unsigned shaders)
+{
+   ac_cmdbuf_begin(cs);
+
+   if (gfx_level >= GFX10) {
+      ac_cmdbuf_set_ucfg_reg(R_036780_SQ_PERFCOUNTER_CTRL, shaders & 0x7f);
+      if (gfx_level >= GFX11)
+         ac_cmdbuf_set_ucfg_reg(R_036760_SQG_PERFCOUNTER_CTRL, shaders & 0x7f);
+   } else {
+      ac_cmdbuf_set_ucfg_reg_seq(R_036780_SQ_PERFCOUNTER_CTRL, 2);
+      ac_cmdbuf_emit(shaders & 0x7f);
+      ac_cmdbuf_emit(0xffffffff);
+   }
+
+   ac_cmdbuf_end();
+}
+
+/* Return the GRBM_GFX_INDEX.INSTANCE_INDEX value of a local instance (in the
+ * range [0, num_scoped_instances)) of a block.
+ */
+unsigned
+ac_pc_get_instance_index(const struct radeon_info *info,
+                         const struct ac_pc_block *block,
+                         unsigned instance)
+{
+   if (info->gfx_level < GFX11)
+      return instance;
+
+   /* The instances of the blocks that live in a WGP are addressed by WGP:
+    * bits [4:2] select the WGP within the shader array, and for TA, TD and
+    * TCP bits [1:0] select the CU within the WGP. Reading SQ_WGP through any
+    * of its four low-bit values returns the same counters. This was measured
+    * on GFX11.5, and issue 16710 shows the same SQ_WGP encoding on GFX11.
+    * GFX12 has the same WGP layout but is untested.
+    */
+   switch (block->b->b->gpu_block) {
+   case TA:
+   case TD:
+   case TCP:
+      return ((instance / 2) << 2) | (instance % 2);
+   case SQ_WGP:
+      return instance << 2;
+   default:
+      return instance;
+   }
+}
+
+void ac_pc_emit_instance(struct ac_cmdbuf *cs, int se, int sa, int instance)
+{
+   unsigned value = 0;
+
+   if (se >= 0) {
+      value |= S_030800_SE_INDEX(se);
+   } else {
+      value |= S_030800_SE_BROADCAST_WRITES(1);
+   }
+
+   if (sa >= 0) {
+      value |= S_030800_SH_INDEX(sa);
+   } else {
+      value |= S_030800_SH_BROADCAST_WRITES(1);
+   }
+
+   if (instance >= 0) {
+      value |= S_030800_INSTANCE_INDEX(instance);
+   } else {
+      value |= S_030800_INSTANCE_BROADCAST_WRITES(1);
+   }
+
+   ac_cmdbuf_begin(cs);
+   ac_cmdbuf_set_ucfg_reg(R_030800_GRBM_GFX_INDEX, value);
+   ac_cmdbuf_end();
+}
+
+void
+ac_pc_emit_select(enum amd_gfx_level gfx_level, enum amd_ip_type hw_ip,
+                  struct ac_cmdbuf *cs,
+                  struct ac_pc_block *block, unsigned count, unsigned *selectors)
+{
+   struct ac_pc_block_base *regs = block->b->b;
+   unsigned idx;
+
+   assert(count <= regs->num_counters);
+
+   /* Fake counters. */
+   if (!regs->select0)
+      return;
+
+   ac_cmdbuf_begin(cs);
+
+   for (idx = 0; idx < count; ++idx) {
+      ac_cmdbuf_set_ucfg_perfctr_reg(gfx_level, hw_ip, regs->select0[idx],
+                                     G_REG_SEL(selectors[idx]) | regs->select_or);
+   }
+
+   if (regs->select1) {
+      for (idx = 0; idx < regs->num_spm_modules; idx++) {
+         ac_cmdbuf_set_ucfg_reg_seq(regs->select1[idx], 1);
+         ac_cmdbuf_emit(0);
+      }
+   }
+
+   ac_cmdbuf_end();
+}
+
+void ac_pc_emit_sample(struct ac_cmdbuf *cs)
+{
+   ac_cmdbuf_begin(cs);
+   ac_cmdbuf_event_write(V_028A90_PERFCOUNTER_SAMPLE);
+   ac_cmdbuf_end();
 }

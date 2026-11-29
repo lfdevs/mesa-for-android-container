@@ -85,8 +85,8 @@ option(
   value : ['auto'],
   choices : [
     'all', 'auto',
-    'asahi', 'crocus', 'd3d12', 'ethosu', 'etnaviv', 'freedreno', 'i915', 'iris',
-    'lima', 'llvmpipe', 'nouveau', 'panfrost', 'r300', 'r600', 'radeonsi',
+    'asahi', 'crocus', 'd3d12', 'earthqaic_experimental', 'ethosu', 'etnaviv', 'freedreno',
+    'i915', 'iris', 'lima', 'llvmpipe', 'nouveau', 'panfrost', 'r300', 'r600', 'radeonsi',
     'rocket', 'softpipe', 'svga', 'tegra', 'v3d', 'vc4', 'virgl', 'zink',
   ],
   description : 'List of gallium drivers to build. If this is set to auto ' +
@@ -214,9 +214,19 @@ option(
 )
 
 option(
+  'amd-options',
+  type : 'array',
+  value : ['use-llvm'],
+  choices : ['use-llvm', 'virtio', 'rdp'],
+  description : 'List of options that apply to radv and radeonsi',
+)
+
+# Remove after 27.1 branchpoint
+option(
   'amdgpu-virtio',
   type : 'boolean',
   value : false,
+  deprecated : 'amd-options',
   description : 'use experimental virtio backend for radeonsi/radv',
 )
 
@@ -443,10 +453,12 @@ option(
                 'is included.'
 )
 
+# Remove after 27.1 branchpoint
 option(
   'amd-use-llvm',
   type : 'boolean',
   value : true,
+  deprecated : 'amd-options',
   description : 'Whether to use LLVM for the AMD drivers, if LLVM ' +
                 'is included.'
 )
@@ -635,6 +647,13 @@ option(
   type : 'boolean',
   value : true,
   description : 'use msse2 flag for x86. Uses sse/sse2 instead of x87. Default: true',
+)
+
+option(
+  'apitrace',
+  type : 'boolean',
+  value : false,
+  description : 'Build in apitrace GL call tracing, enabled at run time with MESA_APITRACE=1. Default: false'
 )
 
 option(
@@ -916,11 +935,4 @@ option(
   type : 'boolean',
   value : true,
   description : 'Build panfrost Rust components.'
-)
-
-option(
-  'panfrost-disassemble',
-  type : 'boolean',
-  value : true,
-  description : 'Build panfrost disassemblers. Explicitly setting this option to false will cause the panfrost stack to build without disassemblers. This should be left enabled for distro builds.'
 )

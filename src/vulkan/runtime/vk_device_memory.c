@@ -132,6 +132,13 @@ vk_device_memory_create(struct vk_device *device,
          break;
       }
 
+      case VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_ALIGNMENT_ALLOCATE_INFO_VALVE: {
+         const VkBufferDeviceAddressAlignmentAllocateInfoVALVE *align_info = ext;
+         assert(util_is_power_of_two_or_zero(align_info->alignment));
+         mem->alignment = align_info->alignment;
+         break;
+      }
+
       default:
          break;
       }

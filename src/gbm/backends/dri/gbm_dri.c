@@ -97,7 +97,7 @@ dri_flush_front_buffer(struct dri_drawable * driDrawable, void *data)
 static unsigned
 dri_get_capability(void *loaderPrivate, enum dri_loader_cap cap)
 {
-   /* Note: loaderPrivate is _EGLDisplay* */
+   /* Note: loaderPrivate is struct _egl_display* */
    switch (cap) {
    case DRI_LOADER_CAP_FP16:
       return 1;
@@ -1180,15 +1180,12 @@ static void
 dri_destroy(struct gbm_device *gbm)
 {
    struct gbm_dri_device *dri = gbm_dri_device(gbm);
-   unsigned i;
 
    if (dri->context)
       driDestroyContext(dri->context);
 
    driDestroyScreen(dri->screen);
-   for (i = 0; dri->driver_configs[i]; i++)
-      free((struct dri_config *) dri->driver_configs[i]);
-   free(dri->driver_configs);
+   driDestroyConfigs(dri->driver_configs);
    free(dri->driver_name);
 
    free(dri);

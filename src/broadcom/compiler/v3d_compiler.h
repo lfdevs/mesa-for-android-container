@@ -341,7 +341,7 @@ static inline struct v3d_varying_slot
 v3d_slot_from_slot_and_component(uint8_t slot, uint8_t component)
 {
         assert(slot < 255 / 4);
-        return (struct v3d_varying_slot){ (uint8_t)((slot << 2) + component) };
+        return (struct v3d_varying_slot){ (slot << 2) + component };
 }
 
 static inline uint8_t v3d_slot_get_slot(struct v3d_varying_slot slot)
@@ -360,6 +360,12 @@ struct v3d_key {
          * 1 is 32bit
          */
         uint32_t sampler_is_32b;
+
+        /* Mask of RGB32 buffer texture samplers.  They are bound as R32 views
+         * with three times the texels; v3d_nir_lower_txf_buffer_rgb32 rewrites
+         * their fetches.
+         */
+        uint32_t sampler_buffer_rgb32;
 
         bool is_last_geometry_stage;
         bool robust_uniform_access;
@@ -574,6 +580,7 @@ struct v3d_interp_input {
    struct qreg vp;
    struct qreg C;
    unsigned mode; /* interpolation mode */
+   bool centroid;
 };
 
 struct v3d_ra_node_info {
@@ -645,7 +652,13 @@ struct v3d_compile {
         struct v3d_interp_input *interp;
         struct qreg *outputs;
         bool msaa_per_sample_output;
+
+        /* Cache of TLB color and Depth/Stencil reads, should the shader have any.
+         * For Color, we have a vec4 per sample for each possible RT.
+         * For Depth/Stencil, we have a depth and stencil scalar per sample.
+         */
         struct qreg color_reads[V3D_MAX_DRAW_BUFFERS * V3D_MAX_SAMPLES * 4];
+        struct qreg ds_reads[2 * V3D_MAX_SAMPLES];
         struct qreg sample_colors[V3D_MAX_DRAW_BUFFERS * V3D_MAX_SAMPLES * 4];
         uint32_t inputs_array_size;
         uint32_t outputs_array_size;
@@ -1103,6 +1116,12 @@ const struct v3d_compiler *v3d_compiler_init(const struct v3d_device_info *devin
 void v3d_compiler_free(const struct v3d_compiler *compiler);
 void v3d_optimize_nir(struct v3d_compile *c, struct nir_shader *s);
 
+/* The QPU prefetches the instruction after the one it executes, so the
+ * buffer holding the shader code needs this much space after the last
+ * instruction, or the prefetch can fall on an unmapped page.
+ */
+#define V3D_QPU_PREFETCH_PAD sizeof(uint64_t)
+
 uint64_t *v3d_compile(const struct v3d_compiler *compiler,
                       struct v3d_key *key,
                       struct v3d_prog_data **prog_data,
@@ -1200,6 +1219,7 @@ bool v3d_nir_lower_line_smooth(nir_shader *shader);
 bool v3d_nir_lower_logic_ops(nir_shader *s, struct v3d_compile *c);
 bool v3d_nir_lower_scratch(nir_shader *s);
 bool v3d_nir_lower_txf_ms(nir_shader *s);
+bool v3d_nir_lower_txf_buffer_rgb32(nir_shader *s, uint32_t sampler_mask);
 bool v3d_nir_lower_image_load_store(nir_shader *s, struct v3d_compile *c);
 bool v3d_nir_lower_null_descriptors(nir_shader *s);
 bool v3d_nir_lower_global_2x32(nir_shader *s);
@@ -1208,10 +1228,11 @@ bool v3d_nir_lower_algebraic(struct nir_shader *shader, const struct v3d_compile
 bool v3d_nir_lower_tlb_loads(nir_shader *s, struct v3d_compile *c);
 bool v3d_nir_lower_blend(nir_shader *s, struct v3d_compile *c);
 
-nir_def *v3d_nir_get_tlb_color(nir_builder *b, struct v3d_compile *c, int rt,
+nir_def *v3d_nir_get_tlb_color(nir_builder *b, int rt,
                                int sample, unsigned component,
                                unsigned num_components);
-
+nir_def *v3d_nir_get_tlb_depth_stencil(nir_builder *b, nir_io_semantics sem,
+                                       unsigned sample);
 void v3d_vir_emit_tex(struct v3d_compile *c, nir_tex_instr *instr);
 void v3d_vir_emit_image_load_store(struct v3d_compile *c,
                                    nir_intrinsic_instr *instr);
@@ -1536,7 +1557,7 @@ vir_UMUL(struct v3d_compile *c, struct qreg src0, struct qreg src1)
 }
 
 static inline struct qreg
-vir_TLBU_COLOR_READ(struct v3d_compile *c, uint32_t config)
+vir_TLBU_READ(struct v3d_compile *c, uint32_t config)
 {
         assert((config & 0xffffff00) == 0xffffff00);
 
@@ -1548,7 +1569,7 @@ vir_TLBU_COLOR_READ(struct v3d_compile *c, uint32_t config)
 }
 
 static inline struct qreg
-vir_TLB_COLOR_READ(struct v3d_compile *c)
+vir_TLB_READ(struct v3d_compile *c)
 {
         struct qinst *ldtlb = vir_add_inst(V3D_QPU_A_NOP, c->undef,
                                            c->undef, c->undef);

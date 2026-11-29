@@ -11,8 +11,8 @@
 #include "nir_tcs_info.h"
 #include "radv_device.h"
 #include "radv_physical_device.h"
-#include "radv_pipeline_graphics.h"
 #include "radv_shader.h"
+#include "radv_shader_graphics.h"
 
 #include "ac_nir.h"
 
@@ -327,6 +327,9 @@ gather_intrinsic_info(const nir_shader *nir, const nir_intrinsic_instr *instr, s
    case nir_intrinsic_load_poly_line_smooth_enabled:
       info->ps.needs_poly_line_smooth = true;
       break;
+   case nir_intrinsic_load_poly_line_smooth_coverage:
+      info->ps.needs_poly_line_smooth_coverage = true;
+      break;
    case nir_intrinsic_begin_invocation_interlock:
       info->ps.pops = true;
       break;
@@ -362,6 +365,9 @@ gather_tex_info(const nir_shader *nir, const nir_tex_instr *instr, struct radv_s
          break;
       }
    }
+
+   if (radv_nir_tex_is_msaa_fbfetch(instr))
+      info->ps.reads_msrtss_inputs = true;
 
    if (nir_tex_instr_need_sampler(instr))
       info->uses_sampler = true;
@@ -423,7 +429,7 @@ assign_outinfo_params(struct radv_vs_output_info *outinfo, uint64_t mask, unsign
 }
 
 static void
-radv_get_output_masks(const struct nir_shader *nir, const struct radv_graphics_state_key *gfx_state,
+radv_get_output_masks(const struct nir_shader *nir, const struct radv_shader_stage_key *stage_key,
                       uint64_t *per_vtx_mask, uint64_t *per_prim_mask)
 {
    /* These are not compiled into neither output param nor position exports. */
@@ -434,16 +440,16 @@ radv_get_output_masks(const struct nir_shader *nir, const struct radv_graphics_s
    *per_vtx_mask = nir->info.outputs_written & ~nir->info.per_primitive_outputs & ~special_mask;
 
    /* Mesh multiview is only lowered in ac_nir_lower_ngg, so we have to fake it here. */
-   if (nir->info.stage == MESA_SHADER_MESH && gfx_state->has_multiview_view_index)
+   if (nir->info.stage == MESA_SHADER_MESH && stage_key->multiview)
       *per_prim_mask |= VARYING_BIT_LAYER;
 }
 
 static void
-radv_set_vs_output_param(enum amd_gfx_level gfx_level, const struct nir_shader *nir,
-                         const struct radv_graphics_state_key *gfx_state, struct radv_shader_info *info,
-                         bool export_prim_id, bool export_clip_cull_dists)
+radv_set_vs_output_param(enum amd_gfx_level gfx_level, struct radv_shader_stage *stage,
+                         const struct radv_graphics_state_key *gfx_state, bool export_prim_id,
+                         bool export_clip_cull_dists)
 {
-   struct radv_vs_output_info *outinfo = &info->outinfo;
+   struct radv_vs_output_info *outinfo = &stage->info.outinfo;
    uint64_t per_vtx_mask, per_prim_mask;
 
    memset(outinfo->vs_output_param_offset, AC_EXP_PARAM_UNDEFINED, sizeof(outinfo->vs_output_param_offset));
@@ -451,16 +457,16 @@ radv_set_vs_output_param(enum amd_gfx_level gfx_level, const struct nir_shader *
    if (gfx_state->rs.rasterizer_discard)
       return;
 
-   radv_get_output_masks(nir, gfx_state, &per_vtx_mask, &per_prim_mask);
+   radv_get_output_masks(stage->nir, &stage->key, &per_vtx_mask, &per_prim_mask);
 
    /* Implicit primitive ID for VS and TES is added by ac_nir_lower_legacy_vs / ac_nir_lower_ngg,
     * it can be configured as either a per-vertex or per-primitive output depending on the GPU.
     */
    const bool implicit_prim_id_per_prim =
-      export_prim_id && info->is_ngg && gfx_level >= GFX10_3 && nir->info.stage == MESA_SHADER_VERTEX;
+      export_prim_id && stage->info.is_ngg && gfx_level >= GFX10_3 && stage->nir->info.stage == MESA_SHADER_VERTEX;
    const bool implicit_prim_id_per_vertex =
       export_prim_id && !implicit_prim_id_per_prim &&
-      (nir->info.stage == MESA_SHADER_VERTEX || nir->info.stage == MESA_SHADER_TESS_EVAL);
+      (stage->nir->info.stage == MESA_SHADER_VERTEX || stage->nir->info.stage == MESA_SHADER_TESS_EVAL);
 
    unsigned total_param_exports = 0;
 
@@ -476,9 +482,9 @@ radv_set_vs_output_param(enum amd_gfx_level gfx_level, const struct nir_shader *
    }
 
    if (export_clip_cull_dists) {
-      if (nir->info.outputs_written & VARYING_BIT_CLIP_DIST0)
+      if (stage->nir->info.outputs_written & VARYING_BIT_CLIP_DIST0)
          outinfo->vs_output_param_offset[VARYING_SLOT_CLIP_DIST0] = total_param_exports++;
-      if (nir->info.outputs_written & VARYING_BIT_CLIP_DIST1)
+      if (stage->nir->info.outputs_written & VARYING_BIT_CLIP_DIST1)
          outinfo->vs_output_param_offset[VARYING_SLOT_CLIP_DIST1] = total_param_exports++;
    }
 
@@ -814,6 +820,26 @@ calc_mesh_workgroup_size(const struct radv_compiler_info *compiler_info, const n
    }
 }
 
+bool
+radv_force_disable_vrs(enum amd_gfx_level gfx_level, const struct nir_shader *nir,
+                       const struct radv_graphics_state_key *gfx_state)
+{
+   /* Disable VRS in these cases:
+    *
+    * - if the fragment shader reads gl_SampleMaskIn or writes gl_SampleMask because we expose
+    *   fragmentShadingRateWithShaderSampleMask = VK_FALSE because the SAMPLE_COVERAGE PS VGPR only contains a
+    *   16-bit sample coverage mask, which isn't enough for 8xMSAA and 2x2 coarse shading (we no longer support
+    *   8xMSAA, so we could allow gl_SampleMaskIn with VRS now).
+    * - on GFX10.3, if the fragment shader requests a fragment interlock execution mode even if the ordered
+    *   section was optimized out, to consistently implement fragmentShadingRateWithFragmentShaderInterlock =
+    *   VK_FALSE.
+    */
+   return gfx_state->ms.sample_shading_enable || nir->info.fs.uses_sample_shading ||
+          nir->info.fs.sample_mask_in_declared || nir->info.fs.sample_mask_out_declared ||
+          (gfx_level == GFX10_3 && (nir->info.fs.sample_interlock_ordered || nir->info.fs.sample_interlock_unordered ||
+                                    nir->info.fs.pixel_interlock_ordered || nir->info.fs.pixel_interlock_unordered));
+}
+
 static void
 gather_shader_info_fs(enum amd_gfx_level gfx_level, const nir_shader *nir,
                       const struct radv_graphics_state_key *gfx_state, struct radv_shader_info *info)
@@ -827,7 +853,6 @@ gather_shader_info_fs(enum amd_gfx_level gfx_level, const nir_shader *nir,
        nir->info.fs.stencil_back_layout == FRAG_STENCIL_LAYOUT_NONE);
    info->ps.post_depth_coverage = nir->info.fs.post_depth_coverage;
    info->ps.depth_layout = nir->info.fs.depth_layout;
-   info->ps.uses_sample_shading = nir->info.fs.uses_sample_shading;
    info->ps.writes_memory = nir->info.writes_memory;
    info->ps.uses_fbfetch_output = nir->info.fs.uses_fbfetch_output;
    info->ps.has_pcoord = nir->info.inputs_read & VARYING_BIT_PNTC;
@@ -852,6 +877,7 @@ gather_shader_info_fs(enum amd_gfx_level gfx_level, const nir_shader *nir,
    info->ps.allow_flat_shading =
       !(uses_persp_or_linear_interp || info->ps.needs_sample_positions || info->ps.reads_frag_shading_rate ||
         info->ps.writes_memory || nir->info.fs.needs_coarse_quad_helper_invocations ||
+        info->ps.needs_poly_line_smooth_coverage ||
         BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_FRAG_COORD_XY) ||
         BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_FRAG_COORD_Z) ||
         BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_FRAG_COORD_W_RCP) ||
@@ -865,6 +891,29 @@ gather_shader_info_fs(enum amd_gfx_level gfx_level, const nir_shader *nir,
 
    info->ps.pops_is_per_sample =
       info->ps.pops && (nir->info.fs.sample_interlock_ordered || nir->info.fs.sample_interlock_unordered);
+
+   /* From the Vulkan 1.1.129 spec, 26.7. Sample Shading:
+    *
+    * "Sample shading is enabled for a graphics pipeline:
+    *
+    * - If the interface of the fragment shader entry point of the
+    *   graphics pipeline includes an input variable decorated
+    *   with SampleId or SamplePosition. In this case
+    *   minSampleShadingFactor takes the value 1.0.
+    * - Else if the sampleShadingEnable member of the
+    *   VkPipelineMultisampleStateCreateInfo structure specified
+    *   when creating the graphics pipeline is set to VK_TRUE. In
+    *   this case minSampleShadingFactor takes the value of
+    *   VkPipelineMultisampleStateCreateInfo::minSampleShading.
+    *
+    * Otherwise, sample shading is considered disabled."
+    */
+   info->ps.uses_sample_shading = nir->info.fs.uses_sample_shading || gfx_state->ms.sample_shading_enable;
+   if (nir->info.fs.uses_sample_shading) {
+      info->ps.min_sample_shading = 1.0f;
+   } else if (gfx_state->ms.sample_shading_enable) {
+      info->ps.min_sample_shading = gfx_state->ms.min_sample_shading;
+   }
 
    info->ps.spi_ps_input_ena = radv_compute_spi_ps_input(gfx_level, gfx_state, info);
    info->ps.spi_ps_input_addr = info->ps.spi_ps_input_ena;
@@ -903,21 +952,7 @@ gather_shader_info_fs(enum amd_gfx_level gfx_level, const nir_shader *nir,
    }
 
    if (gfx_level >= GFX10_3) {
-      /* Disable VRS in these cases:
-       *
-       * - if the fragment shader reads gl_SampleMaskIn or writes gl_SampleMask because we expose
-       *   fragmentShadingRateWithShaderSampleMask = VK_FALSE because the SAMPLE_COVERAGE PS VGPR only contains a
-       *   16-bit sample coverage mask, which isn't enough for 8xMSAA and 2x2 coarse shading (we no longer support
-       *   8xMSAA, so we could allow gl_SampleMaskIn with VRS now).
-       * - on GFX10.3, if the fragment shader requests a fragment interlock execution mode even if the ordered
-       *   section was optimized out, to consistently implement fragmentShadingRateWithFragmentShaderInterlock =
-       *   VK_FALSE.
-       */
-      info->ps.force_disable_vrs =
-         gfx_state->ms.sample_shading_enable || info->ps.uses_sample_shading || nir->info.fs.sample_mask_in_declared ||
-         nir->info.fs.sample_mask_out_declared ||
-         (gfx_level == GFX10_3 && (nir->info.fs.sample_interlock_ordered || nir->info.fs.sample_interlock_unordered ||
-                                   nir->info.fs.pixel_interlock_ordered || nir->info.fs.pixel_interlock_unordered));
+      info->ps.force_disable_vrs = radv_force_disable_vrs(gfx_level, nir, gfx_state);
 
       /* Do not enable if the PS uses gl_FragCoord because it breaks postprocessing in some games. */
       info->ps.disallow_force_vrs_per_vertex =
@@ -1060,8 +1095,8 @@ radv_nir_shader_info_init(mesa_shader_stage stage, mesa_shader_stage next_stage,
 void
 radv_nir_shader_info_pass(const struct radv_compiler_info *compiler_info, const struct nir_shader *nir,
                           const struct radv_shader_layout *layout, const struct radv_shader_stage_key *stage_key,
-                          const struct radv_graphics_state_key *gfx_state, const enum radv_pipeline_type pipeline_type,
-                          bool consider_force_vrs, struct radv_shader_info *info)
+                          const struct radv_graphics_state_key *gfx_state, bool consider_force_vrs,
+                          struct radv_shader_info *info)
 {
    struct nir_function *func = (struct nir_function *)exec_list_get_head_const(&nir->functions);
 
@@ -1088,10 +1123,10 @@ radv_nir_shader_info_pass(const struct radv_compiler_info *compiler_info, const 
       struct radv_vs_output_info *outinfo = &info->outinfo;
       uint64_t per_vtx_mask, per_prim_mask;
 
-      radv_get_output_masks(nir, gfx_state, &per_vtx_mask, &per_prim_mask);
+      radv_get_output_masks(nir, stage_key, &per_vtx_mask, &per_prim_mask);
 
       /* Mesh multiview is only lowered in ac_nir_lower_ngg, so we have to fake it here. */
-      if (nir->info.stage == MESA_SHADER_MESH && gfx_state->has_multiview_view_index)
+      if (nir->info.stage == MESA_SHADER_MESH && stage_key->multiview)
          info->uses_view_index = true;
 
       /* Per vertex outputs. */
@@ -1144,6 +1179,8 @@ radv_nir_shader_info_pass(const struct radv_compiler_info *compiler_info, const 
       break;
    case MESA_SHADER_FRAGMENT:
       gather_shader_info_fs(compiler_info->ac->gfx_level, nir, gfx_state, info);
+      /* Input attachment reads only need to be redirected if MSRTSS is enabled. */
+      info->ps.reads_msrtss_inputs &= compiler_info->key.msrtss;
       break;
    case MESA_SHADER_GEOMETRY:
       gather_shader_info_gs(compiler_info, nir, info);
@@ -1179,11 +1216,10 @@ radv_nir_shader_info_pass(const struct radv_compiler_info *compiler_info, const 
 
       /* Allow the compiler to assume that the shader always has full subgroups,
        * meaning that the initial EXEC mask is -1 in all waves (all lanes enabled).
-       * This assumption is incorrect for ray tracing and internal (meta) shaders
-       * because they can use unaligned dispatch.
+       * This assumption is incorrect for internal (meta) shaders because they can use unaligned
+       * dispatch.
        */
-      info->cs.uses_full_subgroups = pipeline_type != RADV_PIPELINE_RAY_TRACING && !nir->info.internal &&
-                                     (info->workgroup_size % info->wave_size) == 0;
+      info->cs.uses_full_subgroups = !nir->info.internal && (info->workgroup_size % info->wave_size) == 0;
       break;
    case MESA_SHADER_VERTEX:
       if (info->vs.as_ls || info->vs.as_es || info->is_ngg) {
@@ -1447,8 +1483,7 @@ radv_link_shaders_info(const struct radv_compiler_info *compiler_info, struct ra
       const bool ps_prim_id_in = !fs_stage || fs_stage->info.ps.prim_id_input;
       const bool ps_clip_dists_in = !fs_stage || !!fs_stage->info.ps.input_clips_culls_mask;
 
-      radv_set_vs_output_param(compiler_info->ac->gfx_level, prerast_stage->nir, gfx_state, &prerast_stage->info,
-                               ps_prim_id_in, ps_clip_dists_in);
+      radv_set_vs_output_param(compiler_info->ac->gfx_level, prerast_stage, gfx_state, ps_prim_id_in, ps_clip_dists_in);
    }
 
    if (prerast_stage && !ms_stage) {

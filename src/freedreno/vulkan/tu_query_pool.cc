@@ -858,9 +858,6 @@ emit_copy_query_pool_results(struct tu_cmd_buffer *cmdbuf,
                              VkDeviceSize stride,
                              VkQueryResultFlags flags)
 {
-   /* Flush cache for the buffer to copy to. */
-   tu_emit_cache_flush<CHIP>(cmdbuf);
-
    /* From the Vulkan 1.1.130 spec:
     *
     *    vkCmdCopyQueryPoolResults is guaranteed to see the effect of previous
@@ -870,7 +867,12 @@ emit_copy_query_pool_results(struct tu_cmd_buffer *cmdbuf,
     * To ensure that previous writes to the available bit are coherent, first
     * wait for all writes to complete.
     */
-   tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+   cmdbuf->state.cache.flush_bits |= TU_CMD_FLAG_WAIT_MEM_WRITES |
+                                     /* For CP_COND_EXEC */
+                                     TU_CMD_FLAG_WAIT_FOR_ME;
+
+   /* Flush cache for the buffer to copy to. */
+   tu_emit_cache_flush<CHIP>(cmdbuf);
 
    for (uint32_t i = 0; i < queryCount; i++) {
       uint32_t query = firstQuery + i;
@@ -1033,6 +1035,14 @@ static void
 emit_reset_query_pool(struct tu_cmd_buffer *cmdbuf, struct tu_query_pool *pool, uint32_t firstQuery, uint32_t queryCount)
 {
    struct tu_cs *cs = &cmdbuf->cs;
+
+   /* The result and availability of a previous occlusion query are written
+    * asynchronously by ZPASS_DONE and RB_DONE_TS, make sure they have landed.
+    */
+   if (pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION &&
+       cmdbuf->device->physical_device->info->props.has_event_write_sample_count) {
+      tu7_wait_for_rb_done(cs, CP_SET_THREAD_BR, true);
+   }
 
    reset_query_pool<CHIP>(pool, firstQuery, queryCount, [cs](uint64_t result_iova) {
       tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 4);
@@ -1510,16 +1520,6 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
    const struct tu_render_pass *pass = cmdbuf->state.pass;
    struct tu_cs *cs = pass ? &cmdbuf->draw_cs : &cmdbuf->cs;
 
-   struct tu_cs *epilogue_cs = &cmdbuf->cs;
-   if (pass)
-      /* Technically, queries should be tracked per-subpass, but here we track
-       * at the render pass level to simply the code a bit. This is safe
-       * because the only commands that use the available bit are
-       * vkCmdCopyQueryPoolResults and vkCmdResetQueryPool, both of which
-       * cannot be invoked from inside a render pass scope.
-       */
-      epilogue_cs = &cmdbuf->draw_epilogue_cs;
-
    uint64_t available_iova = query_available_iova(pool, query);
    uint64_t begin_iova = occlusion_query_iova(pool, query, begin);
    uint64_t result_iova = occlusion_query_iova(pool, query, result);
@@ -1587,21 +1587,34 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
       tu_cs_emit_qw(cs, begin_iova);
 
       emit_counter_barrier<CHIP>(cs);
-
-      if (cmdbuf->device->physical_device->info->props.has_generic_clear) {
-         /* If the next renderpass uses the same depth attachment, clears it
-          * with generic clear - ZPASS_DONE may somehow read stale values that
-          * are apparently invalidated by CCU_INVALIDATE_DEPTH.
-          * See dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_*
-          */
-         tu_emit_event_write<CHIP>(cmdbuf, epilogue_cs,
-                                   FD_CCU_INVALIDATE_DEPTH);
-      }
    }
 
-   tu_cs_emit_pkt7(epilogue_cs, CP_MEM_WRITE, 4);
-   tu_cs_emit_qw(epilogue_cs, available_iova);
-   tu_cs_emit_qw(epilogue_cs, 0x1);
+   if (pass)
+      /* Technically, queries should be tracked per-subpass, but here we track
+       * at the render pass level to simply the code a bit. This is safe
+       * because the only commands that use the available bit are
+       * vkCmdCopyQueryPoolResults and vkCmdResetQueryPool, both of which
+       * cannot be invoked from inside a render pass scope.
+       */
+      cs = &cmdbuf->draw_epilogue_cs;
+
+   if (cmdbuf->device->physical_device->info->props.has_event_write_sample_count) {
+      /* ZPASS_DONE with write_accum_sample_count_diff accumulates the result asynchronously,
+       * and WFI/WFM/WAIT_FOR_MEM_WRITES don't waits for that write to land.
+       * Thus write availability through RB_DONE_TS which is guaranteed to be correctly ordered.
+       */
+      tu_cs_emit_pkt7(cs, CP_EVENT_WRITE7, 4);
+      tu_cs_emit(cs, CP_EVENT_WRITE7_0(.event = RB_DONE_TS,
+                                       .write_src = EV_WRITE_USER_32B,
+                                       .write_dst = EV_DST_RAM,
+                                       .write_enabled = true).value);
+      tu_cs_emit_qw(cs, available_iova);
+      tu_cs_emit(cs, 0x1);
+   } else {
+      tu_cs_emit_pkt7(cs, CP_MEM_WRITE, 4);
+      tu_cs_emit_qw(cs, available_iova);
+      tu_cs_emit_qw(cs, 0x1);
+   }
 
    cmdbuf->state.occlusion_query_may_be_running = false;
    cmdbuf->state.dirty |= TU_CMD_DIRTY_DISABLE_FS | TU_CMD_DIRTY_LRZ;

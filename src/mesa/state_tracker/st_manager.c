@@ -244,8 +244,18 @@ st_framebuffer_validate(struct gl_framebuffer *stfb,
       new_stamp = p_atomic_read(&stfb->drawable->stamp);
    } while(stfb->drawable_stamp != new_stamp);
 
-   width = stfb->Width;
-   height = stfb->Height;
+   /* the color buffer defines the size: after a resize through another context
+    * the depth buffer can still have the old size, and is reallocated to match
+    */
+   int size_idx = -1;
+   for (i = 0; i < stfb->num_statts; i++) {
+      if (!textures[i] || attachment_to_buffer_index(stfb->statts[i]) >= BUFFER_COUNT)
+         continue;
+      if (stfb->statts[i] != ST_ATTACHMENT_DEPTH_STENCIL)
+         size_idx = i;
+   }
+   width = size_idx < 0 ? stfb->Width : textures[size_idx]->width0;
+   height = size_idx < 0 ? stfb->Height : textures[size_idx]->height0;
 
    for (i = 0; i < stfb->num_statts; i++) {
       struct gl_renderbuffer *rb;
@@ -274,9 +284,6 @@ st_framebuffer_validate(struct gl_framebuffer *stfb,
       st_set_ws_renderbuffer_surface(rb, &surf_tmpl);
 
       changed = true;
-
-      width = rb->Width;
-      height = rb->Height;
 
       pipe_resource_reference(&textures[i], NULL);
    }
@@ -796,6 +803,8 @@ st_context_flush(struct st_context *st, unsigned flags,
       pipe_flags |= PIPE_FLUSH_END_OF_FRAME;
    if (flags & ST_FLUSH_FENCE_FD)
       pipe_flags |= PIPE_FLUSH_FENCE_FD;
+   if (flags & ST_FLUSH_ASYNC)
+      pipe_flags |= PIPE_FLUSH_ASYNC;
 
    /* We can do these in any order because FLUSH_VERTICES will also flush
     * the bitmap cache if there are any unflushed vertices.
@@ -891,7 +900,7 @@ st_context_teximage(struct st_context *st, GLenum target,
     * textures without computing this.
     */
    texObj->needs_yuv_plane_views = tex &&
-      (pipe_format != tex->format || util_format_is_yuv(pipe_format));
+      st_needs_yuv_plane_views(st->screen, pipe_format, tex);
 
    texObj->needs_validation = true;
 

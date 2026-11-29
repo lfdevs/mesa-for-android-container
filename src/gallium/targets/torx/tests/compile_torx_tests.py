@@ -22,7 +22,10 @@ Output per op or model per device:
 Usage:
   python compile_torx_tests.py <op_dir> <stamp_file>
   python compile_torx_tests.py --all <model_dir> <stamp_file>
-  python compile_torx_tests.py --whole-model <pt2_file> <out_dir> <stamp_file>
+  python compile_torx_tests.py --whole-model [--output-convention <name>]
+                               [--input <npy_file>]...
+                               [--float-module <module_name>]...
+                               <pt2_file> <out_dir> <stamp_file>
 
 --all compiles every numbered per-op directory under <model_dir>, in
 parallel across processes.
@@ -36,13 +39,19 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+import numpy
+
 _script_dir = Path(__file__).resolve().parent
 if str(_script_dir) not in sys.path:
     sys.path.insert(0, str(_script_dir))
 
+import torch.ao.quantization.fx._decomposed  # noqa: F401
+
+from extract_subgraph import is_dequantize, is_quantize  # noqa: E402
 from compile_torx_common import (
     QuantisationError,
     check_quantisation,
+    clone_inputs,
     compile_to_pte,
     configure_known_warning_filters,
     extract_quant_output_params,
@@ -68,11 +77,38 @@ def _collect_tensors(obj):
 
 def _run(module, example_inputs):
     with torch.no_grad():
-        return _collect_tensors(module(*example_inputs))
+        return _collect_tensors(module(*clone_inputs(example_inputs)))
+
+
+def _example_inputs(ep, input_shapes):
+    if ep.example_inputs is not None and ep.example_inputs[0]:
+        if ep.example_inputs[1]:
+            print("Keyword example inputs are not supported",
+                  file=sys.stderr)
+            sys.exit(1)
+        return tuple(ep.example_inputs[0])
+    torch.manual_seed(42)
+    return tuple(torch.randn(s) for s in input_shapes)
+
+
+def _load_inputs(input_paths, input_shapes, input_dtypes):
+    if len(input_paths) != len(input_shapes):
+        print(f"{len(input_paths)} processed inputs, the model takes "
+              f"{len(input_shapes)}", file=sys.stderr)
+        sys.exit(1)
+    inputs = []
+    for path, shape, dtype in zip(input_paths, input_shapes, input_dtypes):
+        tensor = torch.from_numpy(numpy.load(str(path), allow_pickle=False))
+        if list(tensor.shape) != shape or tensor.dtype != dtype:
+            print(f"{path}: {tensor.dtype} {list(tensor.shape)}, the model "
+                  f"takes {dtype} {shape}", file=sys.stderr)
+            sys.exit(1)
+        inputs.append(tensor)
+    return tuple(inputs)
 
 
 def _write_artifacts(out_dir, module, example_inputs, quant_outputs,
-                     output_qparams, device):
+                     output_qparams, device, output_convention=None):
     """Persist inputs, the quantised CPU output, metadata, and the .pte."""
     for i, inp in enumerate(example_inputs):
         inp.numpy().tofile(str(out_dir / (device + f"-input-{i}.data")))
@@ -84,11 +120,18 @@ def _write_artifacts(out_dir, module, example_inputs, quant_outputs,
 
     compile_to_pte(module, example_inputs, out_dir / (device + ".pte"))
 
-    write_json(out_dir / (device + ".json"), {
+    meta = {
         "num_outputs": num_outputs,
-        "output_scales": [float(s) for s, _ in output_qparams],
-        "output_zero_points": [int(zp) for _, zp in output_qparams],
-    })
+        "output_scales": [None if s is None else float(s)
+                          for s, _ in output_qparams],
+        "output_zero_points": [None if zp is None else int(zp)
+                               for _, zp in output_qparams],
+        "output_shapes": [list(quant_outputs[i].shape)
+                          for i in range(num_outputs)],
+    }
+    if output_convention is not None:
+        meta["output_convention"] = output_convention
+    write_json(out_dir / (device + ".json"), meta)
 
 
 def compile_op(op_dir, device):
@@ -145,7 +188,8 @@ def compile_op(op_dir, device):
                      output_qparams, device)
 
 
-def compile_model(pt2_path, out_dir, device):
+def compile_model(pt2_path, out_dir, device, output_convention=None,
+                  input_paths=None, float_modules=()):
     if not pt2_path.exists():
         print(f"{pt2_path} not found", file=sys.stderr)
         sys.exit(1)
@@ -161,20 +205,28 @@ def compile_model(pt2_path, out_dir, device):
                         if spec.kind == InputKind.USER_INPUT]
 
     name_to_shape = {}
+    name_to_dtype = {}
     for node in ep.graph.nodes:
         if node.op == "placeholder" and node.name in user_input_names:
             name_to_shape[node.name] = [int(s) for s in node.meta['val'].shape]
+            name_to_dtype[node.name] = node.meta['val'].dtype
     input_shapes = [name_to_shape[name] for name in user_input_names
                     if name in name_to_shape]
+    input_dtypes = [name_to_dtype[name] for name in user_input_names
+                    if name in name_to_dtype]
 
     if not input_shapes:
         print("Could not determine input shape", file=sys.stderr)
         sys.exit(1)
 
-    # Generate deterministic example inputs and re-export with concrete
-    # shapes to remove shape guards from the loaded .pt2.
-    torch.manual_seed(42)
-    example_inputs = tuple(torch.randn(s) for s in input_shapes)
+    if input_paths:
+        example_inputs = _load_inputs(input_paths, input_shapes,
+                                      input_dtypes)
+    else:
+        example_inputs = _example_inputs(ep, input_shapes)
+
+    # Re-export with concrete shapes to remove shape guards from the
+    # loaded .pt2.
     ep = torch.export.export(module, example_inputs, strict=False)
     module = ep.module()
 
@@ -184,19 +236,30 @@ def compile_model(pt2_path, out_dir, device):
 
     torch.save(example_inputs, str(out_dir / "example_input.pt"))
 
-    module = quantize_module(module, example_inputs)
+    is_quantized = any(is_quantize(node) or is_dequantize(node)
+                       for node in module.graph.nodes)
+    if not is_quantized:
+        module = quantize_module(module, example_inputs,
+                                 float_modules=float_modules)
 
+    quant_outputs = _run(module, example_inputs)
     output_qparams = extract_quant_output_params(module)
+    if not output_qparams and float_modules:
+        output_qparams = [(None, None)] * len(quant_outputs)
     if not output_qparams:
         print("    ERROR: could not extract quant params", file=sys.stderr)
         sys.exit(1)
 
-    quant_outputs = _run(module, example_inputs)
-    check_quantisation(float_outputs, quant_outputs, output_qparams,
-                       out_dir.name)
+    if is_quantized:
+        print(f"    {out_dir.name}: the exported program is already "
+              "quantised, the quantisation check does not apply",
+              file=sys.stderr)
+    else:
+        check_quantisation(float_outputs, quant_outputs, output_qparams,
+                           out_dir.name)
 
     _write_artifacts(out_dir, module, example_inputs, quant_outputs,
-                     output_qparams, device)
+                     output_qparams, device, output_convention)
 
 
 def _compile_op_worker(op_dir_str):
@@ -241,6 +304,17 @@ def main():
     mode.add_argument("--whole-model", action="store_true",
                       help="compile a whole-model .pt2 with mixed NPU/CPU "
                            "delegation")
+    parser.add_argument("--output-convention",
+                        help="with --whole-model, the model zoo's name "
+                             "for what the model's output holds")
+    parser.add_argument("--input", type=Path, action="append",
+                        help="a processed input of the whole model, a "
+                             "NumPy .npy file; once per input the model "
+                             "takes, in the model's input order")
+    parser.add_argument("--float-module", action="append", default=[],
+                        help="a module of the whole model to leave "
+                             "unquantised, by its name in the exported "
+                             "program; once per module")
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args()
 
@@ -250,7 +324,15 @@ def main():
                 parser.error(
                     "--whole-model needs <pt2_file> <out_dir> <stamp_file>")
             pt2_path, out_dir, stamp_file = (Path(p) for p in args.paths)
-            compile_model(pt2_path, out_dir, get_device())
+            compile_model(pt2_path, out_dir, get_device(),
+                          args.output_convention, args.input,
+                          args.float_module)
+        elif args.output_convention is not None:
+            parser.error("--output-convention needs --whole-model")
+        elif args.input is not None:
+            parser.error("--input needs --whole-model")
+        elif args.float_module:
+            parser.error("--float-module needs --whole-model")
         elif args.all:
             if len(args.paths) != 2:
                 parser.error("--all needs <model_dir> <stamp_file>")

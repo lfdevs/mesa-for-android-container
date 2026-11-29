@@ -33,8 +33,6 @@ brw_emit_gs_thread_end(brw_shader &s)
 {
    assert(s.stage == MESA_SHADER_GEOMETRY);
 
-   struct brw_gs_prog_data *gs_prog_data = brw_gs_prog_data(s.prog_data);
-
    if (s.gs.control_data_header_size_bits > 0) {
       s.emit_gs_control_data_bits(s.final_gs_vertex_count);
    }
@@ -42,7 +40,7 @@ brw_emit_gs_thread_end(brw_shader &s)
    const brw_builder abld = brw_builder(&s).annotate("thread end");
    brw_urb_inst *urb;
 
-   if (gs_prog_data->static_vertex_count != -1) {
+   if (s.info.gs.static_vertex_count != -1) {
       /* Try and tag the last URB write with EOT instead of emitting a whole
        * separate write just to finish the thread.
        */
@@ -122,15 +120,13 @@ run_gs(brw_shader &s)
    return !s.failed;
 }
 
-extern "C" const unsigned *
+extern "C" intel_shader_bin *
 brw_compile_gs(const struct brw_compiler *compiler,
                struct brw_compile_params *params)
 {
    nir_shader *nir = params->nir;
    const struct brw_gs_prog_key *key =
       (const struct brw_gs_prog_key *)params->key;
-   struct brw_gs_prog_data *prog_data =
-      (struct brw_gs_prog_data *)params->prog_data;
    const unsigned dispatch_width = brw_geometry_stage_dispatch_width(compiler->devinfo);
 
    struct intel_vue_map input_vue_map = {0};
@@ -139,7 +135,7 @@ brw_compile_gs(const struct brw_compiler *compiler,
    unsigned control_data_header_size_bits = 0;
 
    const bool debug_enabled = brw_should_print_shader(
-      nir, DEBUG_GS, prog_data->base.base.source_hash);
+      nir, DEBUG_GS, params->source_hash);
 
    brw_pass_tracker pt_ = {
       .nir = nir,
@@ -151,7 +147,9 @@ brw_compile_gs(const struct brw_compiler *compiler,
 
    BRW_NIR_SNAPSHOT("first");
 
-   brw_prog_data_init(&prog_data->base.base, params);
+   const unsigned ray_queries = nir->info.ray_queries;
+   int static_vertex_count = -1;
+   unsigned control_data_format = 0;
 
    /* The GLSL linker will have already matched up GS inputs and the outputs
     * of prior stages.  The driver does extend VS outputs in some cases, but
@@ -170,15 +168,17 @@ brw_compile_gs(const struct brw_compiler *compiler,
       (nir->info.per_view_outputs & VARYING_BIT_POS) ?
       MAX2(1, util_bitcount(key->base.view_mask)) : 1;
 
+   struct intel_vue_map vue_map;
    brw_compute_vue_map(compiler->devinfo,
-                       &prog_data->base.vue_map,
+                       &vue_map,
                        nir->info.outputs_written,
                        key->base.vue_layout,
                        pos_slots);
 
    brw_nir_apply_key(pt, &key->base, dispatch_width);
+   unsigned urb_read_length = 0;
    brw_nir_lower_gs_inputs(nir, compiler->devinfo, &input_vue_map,
-                           &prog_data->base.urb_read_length);
+                           &urb_read_length);
    brw_nir_lower_vue_outputs(nir);
 
    BRW_NIR_SNAPSHOT("after_lower_io");
@@ -186,20 +186,15 @@ brw_compile_gs(const struct brw_compiler *compiler,
    brw_nir_opt_vectorize_urb(pt);
    brw_postprocess_nir(pt, debug_enabled);
 
-   prog_data->include_primitive_id =
-      BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_PRIMITIVE_ID);
-
-   prog_data->invocations = nir->info.gs.invocations;
-
    nir_gs_count_vertices_and_primitives(
-      nir, &prog_data->static_vertex_count, nullptr, nullptr, 1u);
+      nir, &static_vertex_count, nullptr, nullptr, 1u);
 
    if (nir->info.gs.output_primitive == MESA_PRIM_POINTS) {
       /* When the output type is points, the geometry shader may output data
        * to multiple streams, and EndPrimitive() has no effect.  So we
        * configure the hardware to interpret the control data as stream ID.
        */
-      prog_data->control_data_format = GFX7_GS_CONTROL_DATA_FORMAT_GSCTL_SID;
+      control_data_format = GFX7_GS_CONTROL_DATA_FORMAT_GSCTL_SID;
 
       /* We only have to emit control bits if we are using non-zero streams */
       if (nir->info.gs.active_stream_mask != (1 << 0))
@@ -213,7 +208,7 @@ brw_compile_gs(const struct brw_compiler *compiler,
        * streams is not supported.  So we configure the hardware to interpret
        * the control data as EndPrimitive information (a.k.a. "cut bits").
        */
-      prog_data->control_data_format = GFX7_GS_CONTROL_DATA_FORMAT_GSCTL_CUT;
+      control_data_format = GFX7_GS_CONTROL_DATA_FORMAT_GSCTL_CUT;
 
       /* We only need to output control data if the shader actually calls
        * EndPrimitive().
@@ -226,7 +221,7 @@ brw_compile_gs(const struct brw_compiler *compiler,
       nir->info.gs.vertices_out * control_data_bits_per_vertex;
 
    /* 1 HWORD = 32 bytes = 256 bits */
-   prog_data->control_data_header_size_hwords =
+   const unsigned control_data_header_size_hwords =
       align(control_data_header_size_bits, 256) / 256;
 
    /* Compute the output vertex size.
@@ -277,18 +272,18 @@ brw_compile_gs(const struct brw_compiler *compiler,
     * per interpolation type, so this is plenty.
     *
     */
-   unsigned output_vertex_size_bytes = prog_data->base.vue_map.num_slots * 16;
+   unsigned output_vertex_size_bytes = vue_map.num_slots * 16;
    assert(output_vertex_size_bytes <= GFX7_MAX_GS_OUTPUT_VERTEX_SIZE_BYTES);
-   prog_data->output_vertex_size_hwords =
+   const unsigned output_vertex_size_hwords =
       align(output_vertex_size_bytes, 32) / 32;
 
    const unsigned starting_urb_offset =
-      2 * prog_data->control_data_header_size_hwords +
-      ((prog_data->static_vertex_count == -1) ? 2 : 0);
+      2 * control_data_header_size_hwords +
+      ((static_vertex_count == -1) ? 2 : 0);
 
    BRW_NIR_PASS(brw_nir_lower_deferred_urb_writes, compiler->devinfo,
-                &prog_data->base.vue_map, starting_urb_offset,
-                2 * prog_data->output_vertex_size_hwords);
+                &vue_map, starting_urb_offset,
+                2 * output_vertex_size_hwords);
 
    /* Compute URB entry size.  The maximum allowed URB entry size is 32k.
     * That divides up as follows:
@@ -321,8 +316,8 @@ brw_compile_gs(const struct brw_compiler *compiler,
     * all the output.
     */
    unsigned output_size_bytes =
-      prog_data->output_vertex_size_hwords * 32 * nir->info.gs.vertices_out;
-   output_size_bytes += 32 * prog_data->control_data_header_size_hwords;
+      output_vertex_size_hwords * 32 * nir->info.gs.vertices_out;
+   output_size_bytes += 32 * control_data_header_size_hwords;
 
    /* Broadwell stores "Vertex Count" as a full 8 DWord (32 byte) URB output,
     * which comes before the control header.
@@ -340,53 +335,61 @@ brw_compile_gs(const struct brw_compiler *compiler,
    if (output_size_bytes > max_output_size_bytes)
       return NULL;
 
-
    /* URB entry sizes are stored as a multiple of 64 bytes in gfx7+. */
-   prog_data->base.urb_entry_size = align(output_size_bytes, 64) / 64;
+   const unsigned urb_entry_size = align(output_size_bytes, 64) / 64;
 
    assert(nir->info.gs.output_primitive < ARRAY_SIZE(gl_prim_to_hw_prim));
-   prog_data->output_topology =
+   const unsigned output_topology =
       gl_prim_to_hw_prim[nir->info.gs.output_primitive];
 
-   prog_data->vertices_in = nir->info.gs.vertices_in;
-
-   /* Now that prog_data setup is done, we are ready to actually compile the
+   /* Now that the metadata setup is done, we are ready to actually compile the
     * program.
     */
    if (unlikely(debug_enabled)) {
       fprintf(stderr, "GS Input ");
       brw_print_vue_map(stderr, &input_vue_map, MESA_SHADER_GEOMETRY);
       fprintf(stderr, "GS Output ");
-      brw_print_vue_map(stderr, &prog_data->base.vue_map, MESA_SHADER_GEOMETRY);
+      brw_print_vue_map(stderr, &vue_map, MESA_SHADER_GEOMETRY);
    }
 
    const brw_shader_params shader_params = {
       .compiler                = compiler,
-      .mem_ctx                 = params->mem_ctx,
+      .compile_params          = params,
       .nir                     = nir,
-      .key                     = &key->base,
-      .prog_data               = &prog_data->base.base,
+      .info = {
+         .source_hash = params->source_hash,
+         .ray_queries = ray_queries,
+         .vue = {
+            .vue_map = vue_map,
+            .urb_read_length = urb_read_length,
+            .urb_entry_size = urb_entry_size,
+            .dispatch_mode = INTEL_DISPATCH_MODE_SIMD8,
+         },
+         .gs = {
+            .vertices_in = nir->info.gs.vertices_in,
+            .output_vertex_size_hwords = output_vertex_size_hwords,
+            .output_topology = output_topology,
+            .control_data_header_size_hwords =
+               control_data_header_size_hwords,
+            .control_data_format = control_data_format,
+            .static_vertex_count = static_vertex_count,
+            .invocations = nir->info.gs.invocations,
+            .include_primitive_id =
+               BITSET_TEST(nir->info.system_values_read,
+                           SYSTEM_VALUE_PRIMITIVE_ID),
+         },
+      },
       .dispatch_width          = dispatch_width,
-      .needs_register_pressure = params->stats != NULL,
-      .log_data                = params->log_data,
+      .needs_register_pressure = params->collect_register_pressure,
       .debug_enabled           = debug_enabled,
-      .archiver                = params->archiver,
    };
    brw_shader v(&shader_params);
    v.gs.control_data_bits_per_vertex = control_data_bits_per_vertex;
    v.gs.control_data_header_size_bits = control_data_header_size_bits;
    if (run_gs(v)) {
-      prog_data->base.dispatch_mode = INTEL_DISPATCH_MODE_SIMD8;
-
-      assert(v.payload().num_regs % reg_unit(compiler->devinfo) == 0);
-      prog_data->base.base.dispatch_grf_start_reg =
-         v.payload().num_regs / reg_unit(compiler->devinfo);
-      prog_data->base.base.grf_used = v.grf_used;
-
       const brw_to_binary_params to_binary_params = {
          .compiler = compiler,
          .params = params,
-         .prog_data = &prog_data->base.base,
          .shaders = { &v },
       };
       return brw_to_binary(&to_binary_params);

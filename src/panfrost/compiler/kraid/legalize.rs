@@ -8,16 +8,19 @@ use crate::ir::*;
 use crate::liveness::*;
 use crate::model::{FAUModel, RegByteSet};
 use crate::ra;
-use compiler::bitset::{BitSet, ConstBitSet};
-use compiler::enum_as_u8::EnumAsU8;
 use compiler::smallvec::SmallVec;
-use kraid_proc_macros::EnumAsU8;
+use mesa_util::bitset::{BitSet, ConstBitSet};
+use mesa_util::enum_as_u8::EnumAsU8;
+use mesa_util_proc::EnumAsU8;
 
 fn move_src_to_tmp(b: &mut impl SSABuilder, src: &mut Src, bytes: u8) {
     debug_assert!(bytes > 0 && bytes <= 8);
     let tmp = b.alloc_ref((bytes * 8).into());
     let src_ref = std::mem::replace(&mut src.src_ref, tmp.clone().into());
-    b.copy_to(tmp.into(), DataType::i(bytes * 8), src_ref.into());
+
+    // Make sure the Src replicates since zero and imms assume Swizzle::NONE
+    let src = Src::from(src_ref).swizzle(Swizzle::replicate_scalar(bytes * 8));
+    b.copy_to(tmp.into(), DataType::i(bytes * 8), src);
 }
 
 /// Legalizes immediate sources by ensuring the following:
@@ -513,11 +516,10 @@ fn legalize_fau_srcs(
     ctx.apply_legalization(b, op);
 }
 
-impl Shader<'_> {
-    pub fn legalize(&mut self) {
-        let live = Liveness::for_shader(self);
+impl Function {
+    pub fn legalize(&mut self, model: &dyn Model) {
+        let live = Liveness::for_function(self, model);
 
-        let model = self.model;
         let fau = model.fau();
         let mut ssa_used = SSAValueSet::new();
         for (bi, block) in self.blocks.iter_mut().enumerate() {
@@ -535,6 +537,14 @@ impl Shader<'_> {
                 b.push_instr(instr);
                 b.into_mapped()
             });
+        }
+    }
+}
+
+impl Shader<'_> {
+    pub fn legalize(&mut self) {
+        for f in self.functions.iter_mut() {
+            f.legalize(self.model);
         }
     }
 }

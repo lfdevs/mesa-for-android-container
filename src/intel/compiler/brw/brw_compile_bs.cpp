@@ -51,15 +51,12 @@ static std::unique_ptr<brw_shader>
 compile_single_bs(const struct brw_compiler *compiler,
                   struct brw_compile_params *params,
                   const struct brw_bs_prog_key *key,
-                  struct brw_bs_prog_data *prog_data,
                   nir_shader *shader,
+                  unsigned ray_queries,
                   bool needs_register_pressure)
 {
    const bool debug_enabled = brw_should_print_shader(
-      shader, DEBUG_RT, prog_data->base.source_hash);
-
-   prog_data->max_stack_size = MAX2(prog_data->max_stack_size,
-                                    shader->scratch_size);
+      shader, DEBUG_RT, params->source_hash);
 
    /* Since divergence is a lot more likely in RT than compute, it makes
     * sense to limit ourselves to the smallest available SIMD for now.
@@ -81,15 +78,19 @@ compile_single_bs(const struct brw_compiler *compiler,
 
    const brw_shader_params shader_params = {
       .compiler                = compiler,
-      .mem_ctx                 = params->mem_ctx,
+      .compile_params          = params,
       .nir                     = shader,
-      .key                     = &key->base,
-      .prog_data               = &prog_data->base,
+      .info = {
+         .source_hash = params->source_hash,
+         .ray_queries = ray_queries,
+         .bs = {
+            .max_stack_size = shader->scratch_size,
+            .simd_size = (uint8_t)required_width,
+         },
+      },
       .dispatch_width          = required_width,
       .needs_register_pressure = needs_register_pressure,
-      .log_data                = params->log_data,
       .debug_enabled           = debug_enabled,
-      .archiver                = params->archiver,
    };
    auto s = std::make_unique<brw_shader>(&shader_params);
 
@@ -105,41 +106,36 @@ compile_single_bs(const struct brw_compiler *compiler,
    return s;
 }
 
-const unsigned *
+intel_shader_bin *
 brw_compile_bs(const struct brw_compiler *compiler,
                struct brw_compile_params *params)
 {
    nir_shader *shader = params->nir;
    const struct brw_bs_prog_key *key =
       (const struct brw_bs_prog_key *)params->key;
-   struct brw_bs_prog_data *prog_data =
-      (struct brw_bs_prog_data *)params->prog_data;
    unsigned num_resume_shaders = params->bs.num_resume_shaders;
    nir_shader **resume_shaders = params->bs.resume_shaders;
 
-   brw_prog_data_init(&prog_data->base, params);
-
-   prog_data->max_stack_size = 0;
+   const unsigned ray_queries = shader->info.ray_queries;
 
    std::unique_ptr<brw_shader> main_shader =
-      compile_single_bs(compiler, params, key, prog_data,
-                        shader, params->stats != NULL);
+      compile_single_bs(compiler, params, key, shader, ray_queries,
+                        params->collect_register_pressure);
    if (!main_shader)
       return NULL;
-
-   prog_data->simd_size = main_shader->dispatch_width;
-   prog_data->base.grf_used = MAX2(prog_data->base.grf_used,
-                                   main_shader->grf_used);
 
    std::vector<std::unique_ptr<brw_shader>> resume_owners(num_resume_shaders);
    std::vector<brw_shader *>                resume_ptrs(num_resume_shaders);
    for (unsigned i = 0; i < num_resume_shaders; i++) {
       /* TODO: Figure out shader stats etc. for resume shaders */
       std::unique_ptr<brw_shader> r =
-         compile_single_bs(compiler, params, key, prog_data,
-                           resume_shaders[i], false);
+         compile_single_bs(compiler, params, key, resume_shaders[i],
+                           ray_queries, false);
       if (!r)
          return NULL;
+      main_shader->info.bs.max_stack_size =
+         MAX2(main_shader->info.bs.max_stack_size,
+              r->info.bs.max_stack_size);
       resume_ptrs[i] = r.get();
       resume_owners[i] = std::move(r);
    }
@@ -158,7 +154,6 @@ brw_compile_bs(const struct brw_compiler *compiler,
    const brw_to_binary_params to_binary_params = {
       .compiler = compiler,
       .params = params,
-      .prog_data = &prog_data->base,
       .shaders = { main_shader.get() },
       .resume_shaders = resume_ptrs.data(),
       .num_resume_shaders = num_resume_shaders,

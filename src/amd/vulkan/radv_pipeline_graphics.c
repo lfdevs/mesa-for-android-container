@@ -11,12 +11,9 @@
 #include "meta/radv_meta.h"
 #include "nir/nir.h"
 #include "nir/nir_serialize.h"
-#include "nir/nir_xfb_info.h"
-#include "nir/radv_nir.h"
 #include "tools/radv_rmv.h"
 #include "util/mesa-blake3.h"
 #include "util/os_time.h"
-#include "util/u_atomic.h"
 #include "radv_device.h"
 #include "radv_entrypoints.h"
 #include "radv_formats.h"
@@ -24,16 +21,11 @@
 #include "radv_pipeline_binary.h"
 #include "radv_pipeline_cache.h"
 #include "radv_shader.h"
-#include "radv_shader_args.h"
 #include "shader_enums.h"
 #include "vk_pipeline.h"
 #include "vk_util.h"
 
-#include "ac_binary.h"
-#include "ac_formats.h"
-#include "ac_nir.h"
 #include "ac_shader_util.h"
-#include "aco_interface.h"
 
 static bool
 radv_is_static_vrs_enabled(const struct vk_graphics_pipeline_state *state)
@@ -61,100 +53,6 @@ radv_pipeline_has_color_attachments(const struct vk_render_pass_state *rp)
    }
 
    return false;
-}
-
-/**
- * Get rid of DST in the blend factors by commuting the operands:
- *    func(src * DST, dst * 0) ---> func(src * 0, dst * SRC)
- */
-void
-radv_blend_remove_dst(VkBlendOp *func, VkBlendFactor *src_factor, VkBlendFactor *dst_factor, VkBlendFactor expected_dst,
-                      VkBlendFactor replacement_src)
-{
-   if (*src_factor == expected_dst && *dst_factor == VK_BLEND_FACTOR_ZERO) {
-      *src_factor = VK_BLEND_FACTOR_ZERO;
-      *dst_factor = replacement_src;
-
-      /* Commuting the operands requires reversing subtractions. */
-      if (*func == VK_BLEND_OP_SUBTRACT)
-         *func = VK_BLEND_OP_REVERSE_SUBTRACT;
-      else if (*func == VK_BLEND_OP_REVERSE_SUBTRACT)
-         *func = VK_BLEND_OP_SUBTRACT;
-   }
-}
-
-static unsigned
-radv_choose_spi_color_format(const struct radv_compiler_info *compiler_info, VkFormat vk_format, bool blend_enable,
-                             bool blend_need_alpha)
-{
-   const struct util_format_description *desc = radv_format_description(vk_format);
-   bool use_rbplus = compiler_info->hw.rbplus_allowed;
-   struct ac_spi_color_formats formats = {0};
-   unsigned format, ntype, swap;
-
-   format = ac_get_cb_format(compiler_info->ac->gfx_level, desc->format);
-   ntype = ac_get_cb_number_type(desc->format);
-   swap = ac_translate_colorswap(compiler_info->ac->gfx_level, desc->format, false);
-
-   ac_choose_spi_color_formats(format, swap, ntype, false, use_rbplus, &formats);
-
-   if (blend_enable && blend_need_alpha)
-      return formats.blend_alpha;
-   else if (blend_need_alpha)
-      return formats.alpha;
-   else if (blend_enable)
-      return formats.blend;
-   else
-      return formats.normal;
-}
-
-static bool
-format_is_int8(VkFormat format)
-{
-   const struct util_format_description *desc = radv_format_description(format);
-   int channel = vk_format_get_first_non_void_channel(format);
-
-   return channel >= 0 && desc->channel[channel].pure_integer && desc->channel[channel].size == 8;
-}
-
-static bool
-format_is_int10(VkFormat format)
-{
-   const struct util_format_description *desc = radv_format_description(format);
-
-   if (desc->nr_channels != 4)
-      return false;
-   for (unsigned i = 0; i < 4; i++) {
-      if (desc->channel[i].pure_integer && desc->channel[i].size == 10)
-         return true;
-   }
-   return false;
-}
-
-static bool
-format_is_float32(VkFormat format)
-{
-   const struct util_format_description *desc = radv_format_description(format);
-   int channel = vk_format_get_first_non_void_channel(format);
-
-   return channel >= 0 && desc->channel[channel].type == UTIL_FORMAT_TYPE_FLOAT && desc->channel[channel].size == 32;
-}
-
-static bool
-format_ignores_signed_zero(VkFormat format)
-{
-   const struct util_format_description *desc = radv_format_description(format);
-
-   /* Unsigned float formats don't care about signed zeros. */
-   if (desc->format == PIPE_FORMAT_R11G11B10_FLOAT || desc->format == PIPE_FORMAT_R9G9B9E5_FLOAT)
-      return true;
-
-   for (unsigned i = 0; i < desc->nr_channels; i++) {
-      if (desc->channel[i].pure_integer || desc->channel[i].type == UTIL_FORMAT_TYPE_FLOAT)
-         return false;
-   }
-
-   return true;
 }
 
 static bool
@@ -188,162 +86,133 @@ radv_pipeline_uses_vrs_attachment(const struct radv_graphics_pipeline *pipeline,
    return (create_flags & VK_PIPELINE_CREATE_2_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR) != 0;
 }
 
-static void
-radv_pipeline_init_multisample_state(const struct radv_device *device, struct radv_graphics_pipeline *pipeline,
-                                     const VkGraphicsPipelineCreateInfo *pCreateInfo,
-                                     const struct vk_graphics_pipeline_state *state)
-{
-   struct radv_multisample_state *ms = &pipeline->ms;
-
-   /* From the Vulkan 1.1.129 spec, 26.7. Sample Shading:
-    *
-    * "Sample shading is enabled for a graphics pipeline:
-    *
-    * - If the interface of the fragment shader entry point of the
-    *   graphics pipeline includes an input variable decorated
-    *   with SampleId or SamplePosition. In this case
-    *   minSampleShadingFactor takes the value 1.0.
-    * - Else if the sampleShadingEnable member of the
-    *   VkPipelineMultisampleStateCreateInfo structure specified
-    *   when creating the graphics pipeline is set to VK_TRUE. In
-    *   this case minSampleShadingFactor takes the value of
-    *   VkPipelineMultisampleStateCreateInfo::minSampleShading.
-    *
-    * Otherwise, sample shading is considered disabled."
-    */
-   if (state->ms && state->ms->sample_shading_enable) {
-      ms->sample_shading_enable = true;
-      ms->min_sample_shading = state->ms->min_sample_shading;
-   }
-}
-
 static uint64_t
 radv_dynamic_state_mask(VkDynamicState state)
 {
    switch (state) {
    case VK_DYNAMIC_STATE_VIEWPORT:
-      return RADV_DYNAMIC_VIEWPORT;
+      return RADV_DYNAMIC(VIEWPORT);
    case VK_DYNAMIC_STATE_SCISSOR:
-      return RADV_DYNAMIC_SCISSOR;
+      return RADV_DYNAMIC(SCISSOR);
    case VK_DYNAMIC_STATE_LINE_WIDTH:
-      return RADV_DYNAMIC_LINE_WIDTH;
+      return RADV_DYNAMIC(LINE_WIDTH);
    case VK_DYNAMIC_STATE_DEPTH_BIAS:
-      return RADV_DYNAMIC_DEPTH_BIAS;
+      return RADV_DYNAMIC(DEPTH_BIAS);
    case VK_DYNAMIC_STATE_BLEND_CONSTANTS:
-      return RADV_DYNAMIC_BLEND_CONSTANTS;
+      return RADV_DYNAMIC(BLEND_CONSTANTS);
    case VK_DYNAMIC_STATE_DEPTH_BOUNDS:
-      return RADV_DYNAMIC_DEPTH_BOUNDS;
+      return RADV_DYNAMIC(DEPTH_BOUNDS);
    case VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK:
-      return RADV_DYNAMIC_STENCIL_COMPARE_MASK;
+      return RADV_DYNAMIC(STENCIL_COMPARE_MASK);
    case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK:
-      return RADV_DYNAMIC_STENCIL_WRITE_MASK;
+      return RADV_DYNAMIC(STENCIL_WRITE_MASK);
    case VK_DYNAMIC_STATE_STENCIL_REFERENCE:
-      return RADV_DYNAMIC_STENCIL_REFERENCE;
+      return RADV_DYNAMIC(STENCIL_REFERENCE);
    case VK_DYNAMIC_STATE_DISCARD_RECTANGLE_EXT:
-      return RADV_DYNAMIC_DISCARD_RECTANGLE;
+      return RADV_DYNAMIC(DISCARD_RECTANGLE);
    case VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_EXT:
-      return RADV_DYNAMIC_SAMPLE_LOCATIONS;
+      return RADV_DYNAMIC(SAMPLE_LOCATIONS);
    case VK_DYNAMIC_STATE_LINE_STIPPLE:
-      return RADV_DYNAMIC_LINE_STIPPLE;
+      return RADV_DYNAMIC(LINE_STIPPLE);
    case VK_DYNAMIC_STATE_CULL_MODE:
-      return RADV_DYNAMIC_CULL_MODE;
+      return RADV_DYNAMIC(CULL_MODE);
    case VK_DYNAMIC_STATE_FRONT_FACE:
-      return RADV_DYNAMIC_FRONT_FACE;
+      return RADV_DYNAMIC(FRONT_FACE);
    case VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY:
-      return RADV_DYNAMIC_PRIMITIVE_TOPOLOGY;
+      return RADV_DYNAMIC(PRIMITIVE_TOPOLOGY);
    case VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE:
-      return RADV_DYNAMIC_DEPTH_TEST_ENABLE;
+      return RADV_DYNAMIC(DEPTH_TEST_ENABLE);
    case VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE:
-      return RADV_DYNAMIC_DEPTH_WRITE_ENABLE;
+      return RADV_DYNAMIC(DEPTH_WRITE_ENABLE);
    case VK_DYNAMIC_STATE_DEPTH_COMPARE_OP:
-      return RADV_DYNAMIC_DEPTH_COMPARE_OP;
+      return RADV_DYNAMIC(DEPTH_COMPARE_OP);
    case VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE:
-      return RADV_DYNAMIC_DEPTH_BOUNDS_TEST_ENABLE;
+      return RADV_DYNAMIC(DEPTH_BOUNDS_TEST_ENABLE);
    case VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE:
-      return RADV_DYNAMIC_STENCIL_TEST_ENABLE;
+      return RADV_DYNAMIC(STENCIL_TEST_ENABLE);
    case VK_DYNAMIC_STATE_STENCIL_OP:
-      return RADV_DYNAMIC_STENCIL_OP;
+      return RADV_DYNAMIC(STENCIL_OP);
    case VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE:
-      return RADV_DYNAMIC_VERTEX_INPUT_BINDING_STRIDE;
+      return RADV_DYNAMIC(VERTEX_INPUT_BINDING_STRIDE);
    case VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR:
-      return RADV_DYNAMIC_FRAGMENT_SHADING_RATE;
+      return RADV_DYNAMIC(FRAGMENT_SHADING_RATE);
    case VK_DYNAMIC_STATE_PATCH_CONTROL_POINTS_EXT:
-      return RADV_DYNAMIC_PATCH_CONTROL_POINTS;
+      return RADV_DYNAMIC(PATCH_CONTROL_POINTS);
    case VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE:
-      return RADV_DYNAMIC_RASTERIZER_DISCARD_ENABLE;
+      return RADV_DYNAMIC(RASTERIZER_DISCARD_ENABLE);
    case VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE:
-      return RADV_DYNAMIC_DEPTH_BIAS_ENABLE;
+      return RADV_DYNAMIC(DEPTH_BIAS_ENABLE);
    case VK_DYNAMIC_STATE_LOGIC_OP_EXT:
-      return RADV_DYNAMIC_LOGIC_OP;
+      return RADV_DYNAMIC(LOGIC_OP);
    case VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE:
-      return RADV_DYNAMIC_PRIMITIVE_RESTART_ENABLE;
+      return RADV_DYNAMIC(PRIMITIVE_RESTART_ENABLE);
    case VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT:
-      return RADV_DYNAMIC_COLOR_WRITE_ENABLE;
+      return RADV_DYNAMIC(COLOR_WRITE_ENABLE);
    case VK_DYNAMIC_STATE_VERTEX_INPUT_EXT:
-      return RADV_DYNAMIC_VERTEX_INPUT;
+      return RADV_DYNAMIC(VERTEX_INPUT);
    case VK_DYNAMIC_STATE_POLYGON_MODE_EXT:
-      return RADV_DYNAMIC_POLYGON_MODE;
+      return RADV_DYNAMIC(POLYGON_MODE);
    case VK_DYNAMIC_STATE_TESSELLATION_DOMAIN_ORIGIN_EXT:
-      return RADV_DYNAMIC_TESS_DOMAIN_ORIGIN;
+      return RADV_DYNAMIC(TESS_DOMAIN_ORIGIN);
    case VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT:
-      return RADV_DYNAMIC_LOGIC_OP_ENABLE;
+      return RADV_DYNAMIC(LOGIC_OP_ENABLE);
    case VK_DYNAMIC_STATE_LINE_STIPPLE_ENABLE_EXT:
-      return RADV_DYNAMIC_LINE_STIPPLE_ENABLE;
+      return RADV_DYNAMIC(LINE_STIPPLE_ENABLE);
    case VK_DYNAMIC_STATE_ALPHA_TO_COVERAGE_ENABLE_EXT:
-      return RADV_DYNAMIC_ALPHA_TO_COVERAGE_ENABLE;
+      return RADV_DYNAMIC(ALPHA_TO_COVERAGE_ENABLE);
    case VK_DYNAMIC_STATE_SAMPLE_MASK_EXT:
-      return RADV_DYNAMIC_SAMPLE_MASK;
+      return RADV_DYNAMIC(SAMPLE_MASK);
    case VK_DYNAMIC_STATE_DEPTH_CLIP_ENABLE_EXT:
-      return RADV_DYNAMIC_DEPTH_CLIP_ENABLE;
+      return RADV_DYNAMIC(DEPTH_CLIP_ENABLE);
    case VK_DYNAMIC_STATE_CONSERVATIVE_RASTERIZATION_MODE_EXT:
-      return RADV_DYNAMIC_CONSERVATIVE_RAST_MODE;
+      return RADV_DYNAMIC(CONSERVATIVE_RAST_MODE);
    case VK_DYNAMIC_STATE_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT:
-      return RADV_DYNAMIC_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE;
+      return RADV_DYNAMIC(DEPTH_CLIP_NEGATIVE_ONE_TO_ONE);
    case VK_DYNAMIC_STATE_PROVOKING_VERTEX_MODE_EXT:
-      return RADV_DYNAMIC_PROVOKING_VERTEX_MODE;
+      return RADV_DYNAMIC(PROVOKING_VERTEX_MODE);
    case VK_DYNAMIC_STATE_DEPTH_CLAMP_ENABLE_EXT:
-      return RADV_DYNAMIC_DEPTH_CLAMP_ENABLE;
+      return RADV_DYNAMIC(DEPTH_CLAMP_ENABLE);
    case VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT:
-      return RADV_DYNAMIC_COLOR_WRITE_MASK;
+      return RADV_DYNAMIC(COLOR_WRITE_MASK);
    case VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT:
-      return RADV_DYNAMIC_COLOR_BLEND_ENABLE;
+      return RADV_DYNAMIC(COLOR_BLEND_ENABLE);
    case VK_DYNAMIC_STATE_RASTERIZATION_SAMPLES_EXT:
-      return RADV_DYNAMIC_RASTERIZATION_SAMPLES;
+      return RADV_DYNAMIC(RASTERIZATION_SAMPLES);
    case VK_DYNAMIC_STATE_LINE_RASTERIZATION_MODE_EXT:
-      return RADV_DYNAMIC_LINE_RASTERIZATION_MODE;
+      return RADV_DYNAMIC(LINE_RASTERIZATION_MODE);
    case VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT:
-      return RADV_DYNAMIC_COLOR_BLEND_EQUATION;
+      return RADV_DYNAMIC(COLOR_BLEND_EQUATION);
    case VK_DYNAMIC_STATE_DISCARD_RECTANGLE_ENABLE_EXT:
-      return RADV_DYNAMIC_DISCARD_RECTANGLE_ENABLE;
+      return RADV_DYNAMIC(DISCARD_RECTANGLE_ENABLE);
    case VK_DYNAMIC_STATE_DISCARD_RECTANGLE_MODE_EXT:
-      return RADV_DYNAMIC_DISCARD_RECTANGLE_MODE;
+      return RADV_DYNAMIC(DISCARD_RECTANGLE_MODE);
    case VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT:
-      return RADV_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE;
+      return RADV_DYNAMIC(ATTACHMENT_FEEDBACK_LOOP_ENABLE);
    case VK_DYNAMIC_STATE_SAMPLE_LOCATIONS_ENABLE_EXT:
-      return RADV_DYNAMIC_SAMPLE_LOCATIONS_ENABLE;
+      return RADV_DYNAMIC(SAMPLE_LOCATIONS_ENABLE);
    case VK_DYNAMIC_STATE_ALPHA_TO_ONE_ENABLE_EXT:
-      return RADV_DYNAMIC_ALPHA_TO_ONE_ENABLE;
+      return RADV_DYNAMIC(ALPHA_TO_ONE_ENABLE);
    case VK_DYNAMIC_STATE_DEPTH_CLAMP_RANGE_EXT:
-      return RADV_DYNAMIC_DEPTH_CLAMP_RANGE;
+      return RADV_DYNAMIC(DEPTH_CLAMP_RANGE);
    case VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT:
-      return RADV_DYNAMIC_VIEWPORT | RADV_DYNAMIC_VIEWPORT_WITH_COUNT;
+      return RADV_DYNAMIC(VIEWPORT) | RADV_DYNAMIC(VIEWPORT_WITH_COUNT);
    case VK_DYNAMIC_STATE_SCISSOR_WITH_COUNT:
-      return RADV_DYNAMIC_SCISSOR | RADV_DYNAMIC_SCISSOR_WITH_COUNT;
+      return RADV_DYNAMIC(SCISSOR) | RADV_DYNAMIC(SCISSOR_WITH_COUNT);
    default:
       UNREACHABLE("Unhandled dynamic state");
    }
 }
 
 #define RADV_DYNAMIC_CB_STATES                                                                                         \
-   (RADV_DYNAMIC_LOGIC_OP_ENABLE | RADV_DYNAMIC_LOGIC_OP | RADV_DYNAMIC_COLOR_WRITE_ENABLE |                           \
-    RADV_DYNAMIC_COLOR_WRITE_MASK | RADV_DYNAMIC_COLOR_BLEND_ENABLE | RADV_DYNAMIC_COLOR_BLEND_EQUATION |              \
-    RADV_DYNAMIC_BLEND_CONSTANTS)
+   (RADV_DYNAMIC(LOGIC_OP_ENABLE) | RADV_DYNAMIC(LOGIC_OP) | RADV_DYNAMIC(COLOR_WRITE_ENABLE) |                        \
+    RADV_DYNAMIC(COLOR_WRITE_MASK) | RADV_DYNAMIC(COLOR_BLEND_ENABLE) | RADV_DYNAMIC(COLOR_BLEND_EQUATION) |           \
+    RADV_DYNAMIC(BLEND_CONSTANTS))
 
 #define RADV_DYNAMIC_DS_STATES                                                                                         \
-   (RADV_DYNAMIC_DEPTH_BOUNDS | RADV_DYNAMIC_STENCIL_COMPARE_MASK | RADV_DYNAMIC_STENCIL_WRITE_MASK |                  \
-    RADV_DYNAMIC_STENCIL_REFERENCE | RADV_DYNAMIC_DEPTH_TEST_ENABLE | RADV_DYNAMIC_DEPTH_WRITE_ENABLE |                \
-    RADV_DYNAMIC_DEPTH_COMPARE_OP | RADV_DYNAMIC_DEPTH_BOUNDS_TEST_ENABLE | RADV_DYNAMIC_STENCIL_TEST_ENABLE |         \
-    RADV_DYNAMIC_STENCIL_OP)
+   (RADV_DYNAMIC(DEPTH_BOUNDS) | RADV_DYNAMIC(STENCIL_COMPARE_MASK) | RADV_DYNAMIC(STENCIL_WRITE_MASK) |               \
+    RADV_DYNAMIC(STENCIL_REFERENCE) | RADV_DYNAMIC(DEPTH_TEST_ENABLE) | RADV_DYNAMIC(DEPTH_WRITE_ENABLE) |             \
+    RADV_DYNAMIC(DEPTH_COMPARE_OP) | RADV_DYNAMIC(DEPTH_BOUNDS_TEST_ENABLE) | RADV_DYNAMIC(STENCIL_TEST_ENABLE) |      \
+    RADV_DYNAMIC(STENCIL_OP))
 
 static bool
 radv_pipeline_is_blend_enabled(const struct radv_graphics_pipeline *pipeline, const struct vk_color_blend_state *cb)
@@ -351,7 +220,7 @@ radv_pipeline_is_blend_enabled(const struct radv_graphics_pipeline *pipeline, co
    /* If we don't know then we have to assume that blend may be enabled. cb may also be NULL in this
     * case.
     */
-   if (pipeline->dynamic_states & (RADV_DYNAMIC_COLOR_BLEND_ENABLE | RADV_DYNAMIC_COLOR_WRITE_MASK))
+   if (pipeline->dynamic_states & (RADV_DYNAMIC(COLOR_BLEND_ENABLE) | RADV_DYNAMIC(COLOR_WRITE_MASK)))
       return true;
 
    /* If we have the blend enable state, then cb being NULL indicates no attachments are written. */
@@ -371,64 +240,64 @@ radv_pipeline_needed_dynamic_state(const struct radv_device *device, const struc
 {
    const struct radv_physical_device *pdev = radv_device_physical(device);
    bool raster_enabled =
-      !state->rs->rasterizer_discard_enable || (pipeline->dynamic_states & RADV_DYNAMIC_RASTERIZER_DISCARD_ENABLE);
+      !state->rs->rasterizer_discard_enable || (pipeline->dynamic_states & RADV_DYNAMIC(RASTERIZER_DISCARD_ENABLE));
    uint64_t states = RADV_DYNAMIC_ALL;
 
    if (pdev->info.gfx_level < GFX10_3)
-      states &= ~RADV_DYNAMIC_FRAGMENT_SHADING_RATE;
+      states &= ~RADV_DYNAMIC(FRAGMENT_SHADING_RATE);
 
    /* Disable dynamic states that are useless to mesh shading. */
    if (radv_pipeline_has_stage(pipeline, MESA_SHADER_MESH)) {
       if (!raster_enabled)
-         return RADV_DYNAMIC_RASTERIZER_DISCARD_ENABLE;
+         return RADV_DYNAMIC(RASTERIZER_DISCARD_ENABLE);
 
-      states &= ~(RADV_DYNAMIC_VERTEX_INPUT | RADV_DYNAMIC_VERTEX_INPUT_BINDING_STRIDE |
-                  RADV_DYNAMIC_PRIMITIVE_RESTART_ENABLE | RADV_DYNAMIC_PRIMITIVE_TOPOLOGY);
+      states &= ~(RADV_DYNAMIC(VERTEX_INPUT) | RADV_DYNAMIC(VERTEX_INPUT_BINDING_STRIDE) |
+                  RADV_DYNAMIC(PRIMITIVE_RESTART_ENABLE) | RADV_DYNAMIC(PRIMITIVE_TOPOLOGY));
    }
 
    /* Disable dynamic states that are useless when rasterization is disabled. */
    if (!raster_enabled) {
-      states = RADV_DYNAMIC_RASTERIZER_DISCARD_ENABLE;
+      states = RADV_DYNAMIC(RASTERIZER_DISCARD_ENABLE);
 
       if (state->ia)
-         states |= RADV_DYNAMIC_PRIMITIVE_TOPOLOGY | RADV_DYNAMIC_PRIMITIVE_RESTART_ENABLE;
+         states |= RADV_DYNAMIC(PRIMITIVE_TOPOLOGY) | RADV_DYNAMIC(PRIMITIVE_RESTART_ENABLE);
 
       if (state->vi)
-         states |= RADV_DYNAMIC_VERTEX_INPUT | RADV_DYNAMIC_VERTEX_INPUT_BINDING_STRIDE;
+         states |= RADV_DYNAMIC(VERTEX_INPUT) | RADV_DYNAMIC(VERTEX_INPUT_BINDING_STRIDE);
 
       if (pipeline->active_stages & VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT)
-         states |= RADV_DYNAMIC_PATCH_CONTROL_POINTS | RADV_DYNAMIC_TESS_DOMAIN_ORIGIN;
+         states |= RADV_DYNAMIC(PATCH_CONTROL_POINTS) | RADV_DYNAMIC(TESS_DOMAIN_ORIGIN);
 
       return states;
    }
 
-   if (!state->rs->depth_bias.enable && !(pipeline->dynamic_states & RADV_DYNAMIC_DEPTH_BIAS_ENABLE))
-      states &= ~RADV_DYNAMIC_DEPTH_BIAS;
+   if (!state->rs->depth_bias.enable && !(pipeline->dynamic_states & RADV_DYNAMIC(DEPTH_BIAS_ENABLE)))
+      states &= ~RADV_DYNAMIC(DEPTH_BIAS);
 
-   if (!(pipeline->dynamic_states & RADV_DYNAMIC_DEPTH_BOUNDS_TEST_ENABLE) &&
+   if (!(pipeline->dynamic_states & RADV_DYNAMIC(DEPTH_BOUNDS_TEST_ENABLE)) &&
        (!state->ds || !state->ds->depth.bounds_test.enable))
-      states &= ~RADV_DYNAMIC_DEPTH_BOUNDS;
+      states &= ~RADV_DYNAMIC(DEPTH_BOUNDS);
 
-   if (!(pipeline->dynamic_states & RADV_DYNAMIC_STENCIL_TEST_ENABLE) &&
+   if (!(pipeline->dynamic_states & RADV_DYNAMIC(STENCIL_TEST_ENABLE)) &&
        (!state->ds || !state->ds->stencil.test_enable))
-      states &= ~(RADV_DYNAMIC_STENCIL_COMPARE_MASK | RADV_DYNAMIC_STENCIL_WRITE_MASK | RADV_DYNAMIC_STENCIL_REFERENCE |
-                  RADV_DYNAMIC_STENCIL_OP);
+      states &= ~(RADV_DYNAMIC(STENCIL_COMPARE_MASK) | RADV_DYNAMIC(STENCIL_WRITE_MASK) |
+                  RADV_DYNAMIC(STENCIL_REFERENCE) | RADV_DYNAMIC(STENCIL_OP));
 
-   if (!(pipeline->dynamic_states & RADV_DYNAMIC_DISCARD_RECTANGLE_ENABLE) && !state->dr->rectangle_count)
-      states &= ~RADV_DYNAMIC_DISCARD_RECTANGLE;
+   if (!(pipeline->dynamic_states & RADV_DYNAMIC(DISCARD_RECTANGLE_ENABLE)) && !state->dr->rectangle_count)
+      states &= ~RADV_DYNAMIC(DISCARD_RECTANGLE);
 
-   if (!(pipeline->dynamic_states & RADV_DYNAMIC_SAMPLE_LOCATIONS_ENABLE) &&
+   if (!(pipeline->dynamic_states & RADV_DYNAMIC(SAMPLE_LOCATIONS_ENABLE)) &&
        (!state->ms || !state->ms->sample_locations_enable))
-      states &= ~RADV_DYNAMIC_SAMPLE_LOCATIONS;
+      states &= ~RADV_DYNAMIC(SAMPLE_LOCATIONS);
 
    if (!radv_pipeline_is_blend_enabled(pipeline, state->cb))
-      states &= ~RADV_DYNAMIC_BLEND_CONSTANTS;
+      states &= ~RADV_DYNAMIC(BLEND_CONSTANTS);
 
    if (!(pipeline->active_stages & VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT))
-      states &= ~(RADV_DYNAMIC_PATCH_CONTROL_POINTS | RADV_DYNAMIC_TESS_DOMAIN_ORIGIN);
+      states &= ~(RADV_DYNAMIC(PATCH_CONTROL_POINTS) | RADV_DYNAMIC(TESS_DOMAIN_ORIGIN));
 
-   if (pipeline->dynamic_states & RADV_DYNAMIC_VERTEX_INPUT)
-      states &= ~RADV_DYNAMIC_VERTEX_INPUT_BINDING_STRIDE;
+   if (pipeline->dynamic_states & RADV_DYNAMIC(VERTEX_INPUT))
+      states &= ~RADV_DYNAMIC(VERTEX_INPUT_BINDING_STRIDE);
 
    if (!radv_pipeline_has_color_attachments(state->rp))
       states &= ~RADV_DYNAMIC_CB_STATES;
@@ -437,67 +306,6 @@ radv_pipeline_needed_dynamic_state(const struct radv_device *device, const struc
       states &= ~RADV_DYNAMIC_DS_STATES;
 
    return states;
-}
-
-struct radv_ia_multi_vgt_param_helpers
-radv_compute_ia_multi_vgt_param(const struct radv_device *device, struct radv_shader *const *shaders)
-{
-   const struct radv_physical_device *pdev = radv_device_physical(device);
-   struct radv_ia_multi_vgt_param_helpers ia_multi_vgt_param = {0};
-
-   if (shaders[MESA_SHADER_TESS_CTRL]) {
-      const struct radv_shader *tes = radv_get_shader(shaders, MESA_SHADER_TESS_EVAL);
-
-      /* SWITCH_ON_EOI must be set if PrimID is used. */
-      if (shaders[MESA_SHADER_TESS_CTRL]->info.uses_prim_id || tes->info.uses_prim_id ||
-          (tes->info.merged_shader_compiled_separately && shaders[MESA_SHADER_GEOMETRY]->info.uses_prim_id))
-         ia_multi_vgt_param.ia_switch_on_eoi = true;
-      if (shaders[MESA_SHADER_FRAGMENT] && shaders[MESA_SHADER_FRAGMENT]->info.ps.prim_id_input)
-         ia_multi_vgt_param.ia_switch_on_eoi = true;
-      if (shaders[MESA_SHADER_GEOMETRY] && shaders[MESA_SHADER_GEOMETRY]->info.uses_prim_id)
-         ia_multi_vgt_param.ia_switch_on_eoi = true;
-   }
-
-   if (shaders[MESA_SHADER_TESS_CTRL]) {
-      /* Bug with tessellation and GS on Bonaire and older 2 SE chips. */
-      if ((pdev->info.family == CHIP_TAHITI || pdev->info.family == CHIP_PITCAIRN ||
-           pdev->info.family == CHIP_BONAIRE) &&
-          shaders[MESA_SHADER_GEOMETRY])
-         ia_multi_vgt_param.partial_vs_wave = true;
-      /* Needed for 028B6C_DISTRIBUTION_MODE != 0 */
-      if (pdev->info.has_distributed_tess) {
-         if (shaders[MESA_SHADER_GEOMETRY]) {
-            if (pdev->info.gfx_level <= GFX8)
-               ia_multi_vgt_param.partial_es_wave = true;
-         } else {
-            ia_multi_vgt_param.partial_vs_wave = true;
-         }
-      }
-   }
-
-   if (shaders[MESA_SHADER_GEOMETRY]) {
-      /* On these chips there is the possibility of a hang if the
-       * pipeline uses a GS and partial_vs_wave is not set.
-       *
-       * This mostly does not hit 4-SE chips, as those typically set
-       * ia_switch_on_eoi and then partial_vs_wave is set for pipelines
-       * with GS due to another workaround.
-       *
-       * Reproducer: https://bugs.freedesktop.org/show_bug.cgi?id=109242
-       */
-      if (pdev->info.family == CHIP_TONGA || pdev->info.family == CHIP_FIJI || pdev->info.family == CHIP_POLARIS10 ||
-          pdev->info.family == CHIP_POLARIS11 || pdev->info.family == CHIP_POLARIS12 ||
-          pdev->info.family == CHIP_VEGAM) {
-         ia_multi_vgt_param.partial_vs_wave = true;
-      }
-   }
-
-   ia_multi_vgt_param.base =
-      /* The following field was moved to VGT_SHADER_STAGES_EN in GFX9. */
-      S_028AA8_MAX_PRIMGRP_IN_WAVE(pdev->info.gfx_level == GFX8 ? 2 : 0) |
-      S_030960_EN_INST_OPT_BASIC(pdev->info.gfx_level >= GFX9) | S_030960_EN_INST_OPT_ADV(pdev->info.gfx_level >= GFX9);
-
-   return ia_multi_vgt_param;
 }
 
 static uint32_t
@@ -536,19 +344,6 @@ shader_stage_to_pipeline_library_flags(VkShaderStageFlagBits stage)
    default:
       UNREACHABLE("Invalid shader stage");
    }
-}
-
-static void
-radv_graphics_pipeline_import_layout(struct radv_pipeline_layout *dst, const struct radv_pipeline_layout *src)
-{
-   for (uint32_t s = 0; s < src->num_sets; s++) {
-      if (!src->set[s].layout)
-         continue;
-
-      radv_pipeline_layout_add_set(dst, s, src->set[s].layout);
-   }
-
-   dst->independent_sets |= src->independent_sets;
 }
 
 static void
@@ -636,86 +431,6 @@ radv_pipeline_uses_ds_feedback_loop(const struct radv_graphics_pipeline *pipelin
       create_flags |= state->pipeline_flags;
 
    return (create_flags & VK_PIPELINE_CREATE_2_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT) != 0;
-}
-
-void
-radv_get_viewport_xform(const VkViewport *viewport, float scale[3], float translate[3])
-{
-   float x = viewport->x;
-   float y = viewport->y;
-   float half_width = 0.5f * viewport->width;
-   float half_height = 0.5f * viewport->height;
-   double n = viewport->minDepth;
-   double f = viewport->maxDepth;
-
-   scale[0] = half_width;
-   translate[0] = half_width + x;
-   scale[1] = half_height;
-   translate[1] = half_height + y;
-
-   scale[2] = (f - n);
-   translate[2] = n;
-}
-
-void
-radv_translate_blend_equation(const struct radv_physical_device *pdev, VkBlendOp eqRGB, VkBlendFactor srcRGB,
-                              VkBlendFactor dstRGB, VkBlendOp eqA, VkBlendFactor srcA, VkBlendFactor dstA,
-                              uint32_t *cb_blend_control_out, uint32_t *sx_mrt_blend_opt_out)
-{
-   unsigned srcRGB_opt, dstRGB_opt, srcA_opt, dstA_opt;
-   uint32_t cb_blend_control = 0, sx_mrt_blend_opt = 0;
-
-   radv_normalize_blend_factor(eqRGB, &srcRGB, &dstRGB);
-   radv_normalize_blend_factor(eqA, &srcA, &dstA);
-
-   /* Blending optimizations for RB+.
-    * These transformations don't change the behavior.
-    *
-    * First, get rid of DST in the blend factors:
-    *    func(src * DST, dst * 0) ---> func(src * 0, dst * SRC)
-    */
-   radv_blend_remove_dst(&eqRGB, &srcRGB, &dstRGB, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_SRC_COLOR);
-
-   radv_blend_remove_dst(&eqA, &srcA, &dstA, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_SRC_COLOR);
-
-   radv_blend_remove_dst(&eqA, &srcA, &dstA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA);
-
-   /* Look up the ideal settings from tables. */
-   srcRGB_opt = radv_translate_blend_opt_factor(srcRGB, false);
-   dstRGB_opt = radv_translate_blend_opt_factor(dstRGB, false);
-   srcA_opt = radv_translate_blend_opt_factor(srcA, true);
-   dstA_opt = radv_translate_blend_opt_factor(dstA, true);
-
-   /* Handle interdependencies. */
-   if (radv_blend_factor_uses_dst(srcRGB))
-      dstRGB_opt = V_028760_BLEND_OPT_PRESERVE_NONE_IGNORE_NONE;
-   if (radv_blend_factor_uses_dst(srcA))
-      dstA_opt = V_028760_BLEND_OPT_PRESERVE_NONE_IGNORE_NONE;
-
-   if (srcRGB == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE &&
-       (dstRGB == VK_BLEND_FACTOR_ZERO || dstRGB == VK_BLEND_FACTOR_SRC_ALPHA ||
-        dstRGB == VK_BLEND_FACTOR_SRC_ALPHA_SATURATE))
-      dstRGB_opt = V_028760_BLEND_OPT_PRESERVE_NONE_IGNORE_A0;
-
-   /* Set the final value. */
-   sx_mrt_blend_opt = S_028760_COLOR_SRC_OPT(srcRGB_opt) | S_028760_COLOR_DST_OPT(dstRGB_opt) |
-                      S_028760_COLOR_COMB_FCN(radv_translate_blend_opt_function(eqRGB)) |
-                      S_028760_ALPHA_SRC_OPT(srcA_opt) | S_028760_ALPHA_DST_OPT(dstA_opt) |
-                      S_028760_ALPHA_COMB_FCN(radv_translate_blend_opt_function(eqA));
-
-   cb_blend_control |= S_028780_ENABLE(1);
-   cb_blend_control |= S_028780_COLOR_COMB_FCN(radv_translate_blend_function(eqRGB));
-   cb_blend_control |= S_028780_COLOR_SRCBLEND(radv_translate_blend_factor(pdev->info.gfx_level, srcRGB));
-   cb_blend_control |= S_028780_COLOR_DESTBLEND(radv_translate_blend_factor(pdev->info.gfx_level, dstRGB));
-   if (srcA != srcRGB || dstA != dstRGB || eqA != eqRGB) {
-      cb_blend_control |= S_028780_SEPARATE_ALPHA_BLEND(1);
-      cb_blend_control |= S_028780_ALPHA_COMB_FCN(radv_translate_blend_function(eqA));
-      cb_blend_control |= S_028780_ALPHA_SRCBLEND(radv_translate_blend_factor(pdev->info.gfx_level, srcA));
-      cb_blend_control |= S_028780_ALPHA_DESTBLEND(radv_translate_blend_factor(pdev->info.gfx_level, dstA));
-   }
-
-   *cb_blend_control_out = cb_blend_control;
-   *sx_mrt_blend_opt_out = sx_mrt_blend_opt;
 }
 
 static void
@@ -819,149 +534,149 @@ radv_pipeline_init_dynamic_state(const struct radv_device *device, struct radv_g
    states &= ~pipeline->dynamic_states;
 
    /* Input assembly. */
-   if (states & RADV_DYNAMIC_PRIMITIVE_TOPOLOGY) {
+   if (states & RADV_DYNAMIC(PRIMITIVE_TOPOLOGY)) {
       dynamic->vk.ia.primitive_topology = radv_translate_prim(state->ia->primitive_topology);
    }
 
-   if (states & RADV_DYNAMIC_PRIMITIVE_RESTART_ENABLE) {
+   if (states & RADV_DYNAMIC(PRIMITIVE_RESTART_ENABLE)) {
       dynamic->vk.ia.primitive_restart_enable = state->ia->primitive_restart_enable;
    }
 
    /* Tessellation. */
-   if (states & RADV_DYNAMIC_PATCH_CONTROL_POINTS) {
+   if (states & RADV_DYNAMIC(PATCH_CONTROL_POINTS)) {
       dynamic->vk.ts.patch_control_points = state->ts->patch_control_points;
    }
 
-   if (states & RADV_DYNAMIC_TESS_DOMAIN_ORIGIN) {
+   if (states & RADV_DYNAMIC(TESS_DOMAIN_ORIGIN)) {
       dynamic->vk.ts.domain_origin = state->ts->domain_origin;
    }
 
    /* Viewport. */
-   if (states & RADV_DYNAMIC_VIEWPORT) {
+   if (states & RADV_DYNAMIC(VIEWPORT)) {
       typed_memcpy(dynamic->vk.vp.viewports, state->vp->viewports, state->vp->viewport_count);
       for (unsigned i = 0; i < state->vp->viewport_count; i++)
          radv_get_viewport_xform(&dynamic->vk.vp.viewports[i], dynamic->vp_xform[i].scale,
                                  dynamic->vp_xform[i].translate);
    }
 
-   if (states & RADV_DYNAMIC_VIEWPORT_WITH_COUNT) {
+   if (states & RADV_DYNAMIC(VIEWPORT_WITH_COUNT)) {
       dynamic->vk.vp.viewport_count = state->vp->viewport_count;
    }
 
    /* Scissor. */
-   if (states & RADV_DYNAMIC_SCISSOR) {
+   if (states & RADV_DYNAMIC(SCISSOR)) {
       typed_memcpy(dynamic->vk.vp.scissors, state->vp->scissors, state->vp->scissor_count);
    }
 
-   if (states & RADV_DYNAMIC_SCISSOR_WITH_COUNT) {
+   if (states & RADV_DYNAMIC(SCISSOR_WITH_COUNT)) {
       dynamic->vk.vp.scissor_count = state->vp->scissor_count;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE) {
+   if (states & RADV_DYNAMIC(DEPTH_CLIP_NEGATIVE_ONE_TO_ONE)) {
       dynamic->vk.vp.depth_clip_negative_one_to_one = state->vp->depth_clip_negative_one_to_one;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_CLAMP_RANGE) {
+   if (states & RADV_DYNAMIC(DEPTH_CLAMP_RANGE)) {
       dynamic->vk.vp.depth_clamp_mode = state->vp->depth_clamp_mode;
       dynamic->vk.vp.depth_clamp_range = state->vp->depth_clamp_range;
    }
 
    /* Discard rectangles. */
-   if (needed_states & RADV_DYNAMIC_DISCARD_RECTANGLE) {
+   if (needed_states & RADV_DYNAMIC(DISCARD_RECTANGLE)) {
       dynamic->vk.dr.rectangle_count = state->dr->rectangle_count;
-      if (states & RADV_DYNAMIC_DISCARD_RECTANGLE) {
+      if (states & RADV_DYNAMIC(DISCARD_RECTANGLE)) {
          typed_memcpy(dynamic->vk.dr.rectangles, state->dr->rectangles, state->dr->rectangle_count);
       }
    }
 
    /* Rasterization. */
-   if (states & RADV_DYNAMIC_LINE_WIDTH) {
+   if (states & RADV_DYNAMIC(LINE_WIDTH)) {
       dynamic->vk.rs.line.width = state->rs->line.width;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_BIAS) {
+   if (states & RADV_DYNAMIC(DEPTH_BIAS)) {
       dynamic->vk.rs.depth_bias.constant_factor = state->rs->depth_bias.constant_factor;
       dynamic->vk.rs.depth_bias.clamp = state->rs->depth_bias.clamp;
       dynamic->vk.rs.depth_bias.slope_factor = state->rs->depth_bias.slope_factor;
       dynamic->vk.rs.depth_bias.representation = state->rs->depth_bias.representation;
    }
 
-   if (states & RADV_DYNAMIC_CULL_MODE) {
+   if (states & RADV_DYNAMIC(CULL_MODE)) {
       dynamic->vk.rs.cull_mode = state->rs->cull_mode;
    }
 
-   if (states & RADV_DYNAMIC_FRONT_FACE) {
+   if (states & RADV_DYNAMIC(FRONT_FACE)) {
       dynamic->vk.rs.front_face = state->rs->front_face;
    }
 
-   if (states & RADV_DYNAMIC_LINE_STIPPLE) {
+   if (states & RADV_DYNAMIC(LINE_STIPPLE)) {
       dynamic->vk.rs.line.stipple.factor = state->rs->line.stipple.factor;
       dynamic->vk.rs.line.stipple.pattern = state->rs->line.stipple.pattern;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_BIAS_ENABLE) {
+   if (states & RADV_DYNAMIC(DEPTH_BIAS_ENABLE)) {
       dynamic->vk.rs.depth_bias.enable = state->rs->depth_bias.enable;
    }
 
-   if (states & RADV_DYNAMIC_RASTERIZER_DISCARD_ENABLE) {
+   if (states & RADV_DYNAMIC(RASTERIZER_DISCARD_ENABLE)) {
       dynamic->vk.rs.rasterizer_discard_enable = state->rs->rasterizer_discard_enable;
    }
 
-   if (states & RADV_DYNAMIC_POLYGON_MODE) {
+   if (states & RADV_DYNAMIC(POLYGON_MODE)) {
       dynamic->vk.rs.polygon_mode = radv_translate_fill(state->rs->polygon_mode);
    }
 
-   if (states & RADV_DYNAMIC_LINE_STIPPLE_ENABLE) {
+   if (states & RADV_DYNAMIC(LINE_STIPPLE_ENABLE)) {
       dynamic->vk.rs.line.stipple.enable = state->rs->line.stipple.enable;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_CLIP_ENABLE) {
+   if (states & RADV_DYNAMIC(DEPTH_CLIP_ENABLE)) {
       dynamic->vk.rs.depth_clip_enable = state->rs->depth_clip_enable;
    }
 
-   if (states & RADV_DYNAMIC_CONSERVATIVE_RAST_MODE) {
+   if (states & RADV_DYNAMIC(CONSERVATIVE_RAST_MODE)) {
       dynamic->vk.rs.conservative_mode = state->rs->conservative_mode;
    }
 
-   if (states & RADV_DYNAMIC_PROVOKING_VERTEX_MODE) {
+   if (states & RADV_DYNAMIC(PROVOKING_VERTEX_MODE)) {
       dynamic->vk.rs.provoking_vertex = state->rs->provoking_vertex;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_CLAMP_ENABLE) {
+   if (states & RADV_DYNAMIC(DEPTH_CLAMP_ENABLE)) {
       dynamic->vk.rs.depth_clamp_enable = state->rs->depth_clamp_enable;
    }
 
-   if (states & RADV_DYNAMIC_LINE_RASTERIZATION_MODE) {
+   if (states & RADV_DYNAMIC(LINE_RASTERIZATION_MODE)) {
       dynamic->vk.rs.line.mode = state->rs->line.mode;
    }
 
    /* Fragment shading rate. */
-   if (states & RADV_DYNAMIC_FRAGMENT_SHADING_RATE) {
+   if (states & RADV_DYNAMIC(FRAGMENT_SHADING_RATE)) {
       dynamic->vk.fsr = *state->fsr;
    }
 
    /* Multisample. */
-   if (states & RADV_DYNAMIC_ALPHA_TO_COVERAGE_ENABLE) {
+   if (states & RADV_DYNAMIC(ALPHA_TO_COVERAGE_ENABLE)) {
       dynamic->vk.ms.alpha_to_coverage_enable = state->ms->alpha_to_coverage_enable;
    }
 
-   if (states & RADV_DYNAMIC_ALPHA_TO_ONE_ENABLE) {
+   if (states & RADV_DYNAMIC(ALPHA_TO_ONE_ENABLE)) {
       dynamic->vk.ms.alpha_to_one_enable = state->ms->alpha_to_one_enable;
    }
 
-   if (states & RADV_DYNAMIC_SAMPLE_MASK) {
+   if (states & RADV_DYNAMIC(SAMPLE_MASK)) {
       dynamic->vk.ms.sample_mask = state->ms->sample_mask & 0xffff;
    }
 
-   if (states & RADV_DYNAMIC_RASTERIZATION_SAMPLES) {
+   if (states & RADV_DYNAMIC(RASTERIZATION_SAMPLES)) {
       dynamic->vk.ms.rasterization_samples = state->ms->rasterization_samples;
    }
 
-   if (states & RADV_DYNAMIC_SAMPLE_LOCATIONS_ENABLE) {
+   if (states & RADV_DYNAMIC(SAMPLE_LOCATIONS_ENABLE)) {
       dynamic->vk.ms.sample_locations_enable = state->ms->sample_locations_enable;
    }
 
-   if (states & RADV_DYNAMIC_SAMPLE_LOCATIONS) {
+   if (states & RADV_DYNAMIC(SAMPLE_LOCATIONS)) {
       unsigned count = state->ms->sample_locations->per_pixel * state->ms->sample_locations->grid_size.width *
                        state->ms->sample_locations->grid_size.height;
 
@@ -972,47 +687,47 @@ radv_pipeline_init_dynamic_state(const struct radv_device *device, struct radv_g
    }
 
    /* Depth stencil. */
-   if (states & RADV_DYNAMIC_DEPTH_BOUNDS) {
+   if (states & RADV_DYNAMIC(DEPTH_BOUNDS)) {
       dynamic->vk.ds.depth.bounds_test.min = state->ds->depth.bounds_test.min;
       dynamic->vk.ds.depth.bounds_test.max = state->ds->depth.bounds_test.max;
    }
 
-   if (states & RADV_DYNAMIC_STENCIL_COMPARE_MASK) {
+   if (states & RADV_DYNAMIC(STENCIL_COMPARE_MASK)) {
       dynamic->vk.ds.stencil.front.compare_mask = state->ds->stencil.front.compare_mask;
       dynamic->vk.ds.stencil.back.compare_mask = state->ds->stencil.back.compare_mask;
    }
 
-   if (states & RADV_DYNAMIC_STENCIL_WRITE_MASK) {
+   if (states & RADV_DYNAMIC(STENCIL_WRITE_MASK)) {
       dynamic->vk.ds.stencil.front.write_mask = state->ds->stencil.front.write_mask;
       dynamic->vk.ds.stencil.back.write_mask = state->ds->stencil.back.write_mask;
    }
 
-   if (states & RADV_DYNAMIC_STENCIL_REFERENCE) {
+   if (states & RADV_DYNAMIC(STENCIL_REFERENCE)) {
       dynamic->vk.ds.stencil.front.reference = state->ds->stencil.front.reference;
       dynamic->vk.ds.stencil.back.reference = state->ds->stencil.back.reference;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_TEST_ENABLE) {
+   if (states & RADV_DYNAMIC(DEPTH_TEST_ENABLE)) {
       dynamic->vk.ds.depth.test_enable = state->ds->depth.test_enable;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_WRITE_ENABLE) {
+   if (states & RADV_DYNAMIC(DEPTH_WRITE_ENABLE)) {
       dynamic->vk.ds.depth.write_enable = state->ds->depth.write_enable;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_COMPARE_OP) {
+   if (states & RADV_DYNAMIC(DEPTH_COMPARE_OP)) {
       dynamic->vk.ds.depth.compare_op = state->ds->depth.compare_op;
    }
 
-   if (states & RADV_DYNAMIC_DEPTH_BOUNDS_TEST_ENABLE) {
+   if (states & RADV_DYNAMIC(DEPTH_BOUNDS_TEST_ENABLE)) {
       dynamic->vk.ds.depth.bounds_test.enable = state->ds->depth.bounds_test.enable;
    }
 
-   if (states & RADV_DYNAMIC_STENCIL_TEST_ENABLE) {
+   if (states & RADV_DYNAMIC(STENCIL_TEST_ENABLE)) {
       dynamic->vk.ds.stencil.test_enable = state->ds->stencil.test_enable;
    }
 
-   if (states & RADV_DYNAMIC_STENCIL_OP) {
+   if (states & RADV_DYNAMIC(STENCIL_OP)) {
       dynamic->vk.ds.stencil.front.op.compare = state->ds->stencil.front.op.compare;
       dynamic->vk.ds.stencil.front.op.fail = radv_translate_stencil_op(state->ds->stencil.front.op.fail);
       dynamic->vk.ds.stencil.front.op.pass = radv_translate_stencil_op(state->ds->stencil.front.op.pass);
@@ -1031,39 +746,39 @@ radv_pipeline_init_dynamic_state(const struct radv_device *device, struct radv_g
     *    disabled or if the subpass of the render pass the pipeline is
     *    created against does not use any color attachments.
     */
-   if (states & RADV_DYNAMIC_BLEND_CONSTANTS) {
+   if (states & RADV_DYNAMIC(BLEND_CONSTANTS)) {
       typed_memcpy(dynamic->vk.cb.blend_constants, state->cb->blend_constants, 4);
    }
 
-   if (states & RADV_DYNAMIC_LOGIC_OP) {
-      if ((pipeline->dynamic_states & RADV_DYNAMIC_LOGIC_OP_ENABLE) || state->cb->logic_op_enable) {
+   if (states & RADV_DYNAMIC(LOGIC_OP)) {
+      if ((pipeline->dynamic_states & RADV_DYNAMIC(LOGIC_OP_ENABLE)) || state->cb->logic_op_enable) {
          dynamic->vk.cb.logic_op = radv_translate_blend_logic_op(state->cb->logic_op);
       }
    }
 
-   if (states & RADV_DYNAMIC_COLOR_WRITE_ENABLE) {
+   if (states & RADV_DYNAMIC(COLOR_WRITE_ENABLE)) {
       u_foreach_bit (i, state->cb->color_write_enables) {
          dynamic->color_write_enable |= BITFIELD_RANGE(i * 4, 4);
       }
    }
 
-   if (states & RADV_DYNAMIC_LOGIC_OP_ENABLE) {
+   if (states & RADV_DYNAMIC(LOGIC_OP_ENABLE)) {
       dynamic->vk.cb.logic_op_enable = state->cb->logic_op_enable;
    }
 
-   if (states & RADV_DYNAMIC_COLOR_WRITE_MASK) {
+   if (states & RADV_DYNAMIC(COLOR_WRITE_MASK)) {
       for (unsigned i = 0; i < state->cb->attachment_count; i++) {
          dynamic->color_write_mask |= (uint32_t)state->cb->attachments[i].write_mask << (4 * i);
       }
    }
 
-   if (states & RADV_DYNAMIC_COLOR_BLEND_ENABLE) {
+   if (states & RADV_DYNAMIC(COLOR_BLEND_ENABLE)) {
       for (unsigned i = 0; i < state->cb->attachment_count; i++) {
          dynamic->color_blend_enable |= state->cb->attachments[i].blend_enable << i;
       }
    }
 
-   if (states & RADV_DYNAMIC_COLOR_BLEND_EQUATION) {
+   if (states & RADV_DYNAMIC(COLOR_BLEND_EQUATION)) {
       for (unsigned i = 0; i < state->cb->attachment_count; i++) {
          const struct vk_color_blend_attachment_state *att = &state->cb->attachments[i];
 
@@ -1076,28 +791,28 @@ radv_pipeline_init_dynamic_state(const struct radv_device *device, struct radv_g
       dynamic->blend_eq.mrt0_is_dual_src = radv_can_enable_dual_src(&state->cb->attachments[0]);
    }
 
-   if (states & RADV_DYNAMIC_DISCARD_RECTANGLE_ENABLE) {
+   if (states & RADV_DYNAMIC(DISCARD_RECTANGLE_ENABLE)) {
       dynamic->vk.dr.enable = state->dr->rectangle_count > 0;
    }
 
-   if (states & RADV_DYNAMIC_DISCARD_RECTANGLE_MODE) {
+   if (states & RADV_DYNAMIC(DISCARD_RECTANGLE_MODE)) {
       dynamic->vk.dr.mode = state->dr->mode;
    }
 
-   if (states & RADV_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE) {
+   if (states & RADV_DYNAMIC(ATTACHMENT_FEEDBACK_LOOP_ENABLE)) {
       bool uses_ds_feedback_loop = radv_pipeline_uses_ds_feedback_loop(pipeline, state);
 
       dynamic->feedback_loop_aspects =
          uses_ds_feedback_loop ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_NONE;
    }
 
-   if (states & RADV_DYNAMIC_VERTEX_INPUT_BINDING_STRIDE) {
+   if (states & RADV_DYNAMIC(VERTEX_INPUT_BINDING_STRIDE)) {
       u_foreach_bit (i, state->vi->bindings_valid) {
          dynamic->vk.vi_binding_strides[i] = state->vi->bindings[i].stride;
       }
    }
 
-   if (states & RADV_DYNAMIC_VERTEX_INPUT) {
+   if (states & RADV_DYNAMIC(VERTEX_INPUT)) {
       radv_pipeline_init_vertex_input_state(device, pipeline, state);
    }
 
@@ -1113,65 +828,6 @@ radv_pipeline_init_dynamic_state(const struct radv_device *device, struct radv_g
 }
 
 static bool
-radv_should_export_multiview(const struct radv_shader_stage *stage, const struct radv_graphics_state_key *gfx_state)
-{
-   /* Export the layer in the last VGT stage if multiview is used.
-    * Also checks for NONE stage, which happens when we have depth-only rendering.
-    * When the next stage is unknown (with GPL or ESO), the layer is exported unconditionally.
-    */
-   return gfx_state->has_multiview_view_index && radv_is_last_vgt_stage(stage) &&
-          !(stage->nir->info.outputs_written & VARYING_BIT_LAYER);
-}
-
-static void
-merge_tess_info(struct shader_info *tes_info, struct shader_info *tcs_info)
-{
-   /* The Vulkan 1.0.38 spec, section 21.1 Tessellator says:
-    *
-    *    "PointMode. Controls generation of points rather than triangles
-    *     or lines. This functionality defaults to disabled, and is
-    *     enabled if either shader stage includes the execution mode.
-    *
-    * and about Triangles, Quads, IsoLines, VertexOrderCw, VertexOrderCcw,
-    * PointMode, SpacingEqual, SpacingFractionalEven, SpacingFractionalOdd,
-    * and OutputVertices, it says:
-    *
-    *    "One mode must be set in at least one of the tessellation
-    *     shader stages."
-    *
-    * So, the fields can be set in either the TCS or TES, but they must
-    * agree if set in both.  Our backend looks at TES, so bitwise-or in
-    * the values from the TCS.
-    */
-   assert(tcs_info->tess.tcs_vertices_out == 0 || tes_info->tess.tcs_vertices_out == 0 ||
-          tcs_info->tess.tcs_vertices_out == tes_info->tess.tcs_vertices_out);
-   tes_info->tess.tcs_vertices_out |= tcs_info->tess.tcs_vertices_out;
-
-   assert(tcs_info->tess.spacing == TESS_SPACING_UNSPECIFIED || tes_info->tess.spacing == TESS_SPACING_UNSPECIFIED ||
-          tcs_info->tess.spacing == tes_info->tess.spacing);
-   tes_info->tess.spacing |= tcs_info->tess.spacing;
-
-   assert(tcs_info->tess._primitive_mode == TESS_PRIMITIVE_UNSPECIFIED ||
-          tes_info->tess._primitive_mode == TESS_PRIMITIVE_UNSPECIFIED ||
-          tcs_info->tess._primitive_mode == tes_info->tess._primitive_mode);
-   tes_info->tess._primitive_mode |= tcs_info->tess._primitive_mode;
-   tes_info->tess.ccw |= tcs_info->tess.ccw;
-   tes_info->tess.point_mode |= tcs_info->tess.point_mode;
-
-   /* Copy the merged info back to the TCS */
-   tcs_info->tess.tcs_vertices_out = tes_info->tess.tcs_vertices_out;
-   tcs_info->tess._primitive_mode = tes_info->tess._primitive_mode;
-}
-
-static const mesa_shader_stage graphics_shader_order[] = {
-   MESA_SHADER_VERTEX,   MESA_SHADER_TESS_CTRL, MESA_SHADER_TESS_EVAL, MESA_SHADER_GEOMETRY,
-
-   MESA_SHADER_TASK,     MESA_SHADER_MESH,
-
-   MESA_SHADER_FRAGMENT,
-};
-
-static bool
 radv_pipeline_needs_noop_fs(struct radv_graphics_pipeline *pipeline, const struct radv_graphics_state_key *gfx_state)
 {
    if (pipeline->base.type == RADV_PIPELINE_GRAPHICS &&
@@ -1184,343 +840,6 @@ radv_pipeline_needs_noop_fs(struct radv_graphics_pipeline *pipeline, const struc
       return true;
 
    return false;
-}
-
-static void
-radv_graphics_shaders_fill_linked_vs_io_info(struct radv_shader_stage *vs_stage,
-                                             struct radv_shader_stage *consumer_stage)
-{
-   const unsigned num_reserved_slots = util_bitcount64(consumer_stage->nir->info.inputs_read);
-   vs_stage->info.vs.num_linked_outputs = num_reserved_slots;
-   vs_stage->info.outputs_linked = true;
-
-   switch (consumer_stage->stage) {
-   case MESA_SHADER_TESS_CTRL: {
-      consumer_stage->info.tcs.num_linked_inputs = num_reserved_slots;
-      consumer_stage->info.inputs_linked = true;
-      break;
-   }
-   case MESA_SHADER_GEOMETRY: {
-      consumer_stage->info.gs.num_linked_inputs = num_reserved_slots;
-      consumer_stage->info.inputs_linked = true;
-      break;
-   }
-   default:
-      UNREACHABLE("invalid next stage for VS");
-   }
-}
-
-static void
-radv_graphics_shaders_fill_linked_tcs_tes_io_info(struct radv_shader_stage *tcs_stage,
-                                                  struct radv_shader_stage *tes_stage)
-{
-   assume(tes_stage->stage == MESA_SHADER_TESS_EVAL);
-
-   /* Count the number of per-vertex output slots we need to reserve for the TCS and TES. */
-   const uint64_t per_vertex_mask =
-      tes_stage->nir->info.inputs_read & ~(VARYING_BIT_TESS_LEVEL_OUTER | VARYING_BIT_TESS_LEVEL_INNER);
-   const unsigned num_reserved_slots = util_bitcount64(per_vertex_mask);
-
-   /* Count the number of per-patch output slots we need to reserve for the TCS and TES.
-    * This is necessary because we need it to determine the patch size in VRAM.
-    */
-   const uint64_t tess_lvl_mask =
-      tes_stage->nir->info.inputs_read & (VARYING_BIT_TESS_LEVEL_OUTER | VARYING_BIT_TESS_LEVEL_INNER);
-   const unsigned num_reserved_patch_slots =
-      util_bitcount64(tess_lvl_mask) + util_bitcount64(tes_stage->nir->info.patch_inputs_read);
-
-   tcs_stage->info.outputs_linked = true;
-
-   tes_stage->info.tes.num_linked_inputs = num_reserved_slots;
-   tes_stage->info.tes.num_linked_patch_inputs = num_reserved_patch_slots;
-   tes_stage->info.inputs_linked = true;
-}
-
-static void
-radv_graphics_shaders_fill_linked_tes_gs_io_info(struct radv_shader_stage *tes_stage,
-                                                 struct radv_shader_stage *gs_stage)
-{
-   assume(gs_stage->stage == MESA_SHADER_GEOMETRY);
-
-   const unsigned num_reserved_slots = util_bitcount64(gs_stage->nir->info.inputs_read);
-   tes_stage->info.tes.num_linked_outputs = num_reserved_slots;
-   tes_stage->info.outputs_linked = true;
-   gs_stage->info.gs.num_linked_inputs = num_reserved_slots;
-   gs_stage->info.inputs_linked = true;
-}
-
-static void
-radv_graphics_shaders_fill_linked_io_info(struct radv_shader_stage *producer_stage,
-                                          struct radv_shader_stage *consumer_stage)
-{
-   /* We don't need to fill this info for the last pre-rasterization stage. */
-   if (consumer_stage->stage == MESA_SHADER_FRAGMENT)
-      return;
-
-   switch (producer_stage->stage) {
-   case MESA_SHADER_VERTEX:
-      radv_graphics_shaders_fill_linked_vs_io_info(producer_stage, consumer_stage);
-      break;
-
-   case MESA_SHADER_TESS_CTRL:
-      radv_graphics_shaders_fill_linked_tcs_tes_io_info(producer_stage, consumer_stage);
-      break;
-
-   case MESA_SHADER_TESS_EVAL:
-      radv_graphics_shaders_fill_linked_tes_gs_io_info(producer_stage, consumer_stage);
-      break;
-
-   default:
-      break;
-   }
-}
-
-/**
- * Varying optimizations performed on lowered shader I/O.
- *
- * We do this after lowering shader I/O because this is more effective
- * than running the same optimizations on I/O derefs.
- */
-static void
-radv_graphics_shaders_link_varyings(struct radv_shader_stage *stages, enum amd_gfx_level gfx_level)
-{
-   bool fs_layer_lowered_to_input = false;
-
-   /* Prepare shaders before running nir_opt_varyings. */
-   for (int i = 0; i < ARRAY_SIZE(graphics_shader_order); ++i) {
-      const mesa_shader_stage s = graphics_shader_order[i];
-      if (!stages[s].nir)
-         continue;
-
-      if (stages[s].key.optimisations_disabled)
-         continue;
-
-      nir_shader *shader = stages[s].nir;
-
-      /* It is expected by nir_opt_varyings that no undefined stores are present in the shader. */
-      NIR_PASS(_, shader, nir_opt_undef);
-
-      /* Update load/store alignments because inter-stage code motion may move instructions used to deduce this info. */
-      NIR_PASS(_, shader, nir_opt_load_store_update_alignments);
-
-      if (s == MESA_SHADER_FRAGMENT) {
-         /* LAYER_ID must be an input to be optimizable by nir_opt_varyings.
-          * PRIMITIVE_ID too, but that's already an input.
-          */
-         NIR_PASS(fs_layer_lowered_to_input, shader, nir_lower_sysvals_to_varyings,
-                  &(nir_lower_sysvals_to_varyings_options){.layer_id = true});
-      }
-   }
-
-   int highest_changed_producer = -1;
-
-   /* Optimize varyings from first to last stage. */
-   for (int i = 0; i < ARRAY_SIZE(graphics_shader_order); ++i) {
-      const mesa_shader_stage s = graphics_shader_order[i];
-      const mesa_shader_stage next = stages[s].info.next_stage;
-      if (!stages[s].nir || next == MESA_SHADER_NONE || !stages[next].nir)
-         continue;
-
-      if (stages[s].key.optimisations_disabled || stages[next].key.optimisations_disabled)
-         continue;
-
-      nir_shader *producer = stages[s].nir;
-      nir_shader *consumer = stages[next].nir;
-
-      const nir_opt_varyings_progress p = nir_opt_varyings(producer, consumer, true, 0, 0, false);
-
-      /* Run algebraic optimizations on shaders that changed. */
-      if (p & nir_progress_producer) {
-         radv_optimize_nir_algebraic(producer, false, false, gfx_level);
-         NIR_PASS(_, producer, nir_opt_undef);
-
-         highest_changed_producer = i;
-      }
-      if (p & nir_progress_consumer) {
-         radv_optimize_nir_algebraic(consumer, false, false, gfx_level);
-         NIR_PASS(_, consumer, nir_opt_undef);
-      }
-   }
-
-   /* Optimize varyings from last to first stage. */
-   for (int i = highest_changed_producer; i >= 0; --i) {
-      const mesa_shader_stage s = graphics_shader_order[i];
-      const mesa_shader_stage next = stages[s].info.next_stage;
-      if (!stages[s].nir || next == MESA_SHADER_NONE || !stages[next].nir)
-         continue;
-
-      if (stages[s].key.optimisations_disabled || stages[next].key.optimisations_disabled)
-         continue;
-
-      nir_shader *producer = stages[s].nir;
-      nir_shader *consumer = stages[next].nir;
-
-      const nir_opt_varyings_progress p = nir_opt_varyings(producer, consumer, true, 0, 0, false);
-
-      /* Run algebraic optimizations on shaders that changed. */
-      if (p & nir_progress_producer) {
-         radv_optimize_nir_algebraic(producer, true, false, gfx_level);
-         NIR_PASS(_, producer, nir_opt_undef);
-      }
-      if (p & nir_progress_consumer) {
-         radv_optimize_nir_algebraic(consumer, true, false, gfx_level);
-         NIR_PASS(_, consumer, nir_opt_undef);
-      }
-   }
-
-   /* Run optimizations and fixups after linking. */
-   for (int i = 0; i < ARRAY_SIZE(graphics_shader_order); ++i) {
-      const mesa_shader_stage s = graphics_shader_order[i];
-      if (!stages[s].nir)
-         continue;
-
-      nir_shader *shader = stages[s].nir;
-
-      if (shader->info.stage == MESA_SHADER_FRAGMENT && fs_layer_lowered_to_input)
-         NIR_PASS(_, shader, nir_lower_system_values);
-
-      /* Re-vectorize I/O for stages that use memory for I/O (LDS or VRAM).
-       * Don't vectorize FS I/O, doing so just regresses shader stats without any benefit.
-       */
-      if (s != MESA_SHADER_FRAGMENT && !stages[s].key.optimisations_disabled) {
-         /* Delete dead instructions to prevent them from being vectorized. */
-         NIR_PASS(_, shader, nir_opt_dce);
-
-         /* Vectorize inputs. Non-FS inputs are always read from memory. */
-         nir_variable_mode vec_mode = nir_var_shader_in;
-
-         /* There is also no benefit from re-vectorizing the outputs of the last pre-rasterization
-          * stage here, because ac_nir_lower_ngg/legacy already takes care of that.
-          */
-         if (!radv_is_last_vgt_stage(&stages[s]))
-            vec_mode |= nir_var_shader_out;
-
-         /* Scalarize and revectorize VS inputs to make sure every VS input is loaded by a
-          * single *_load_format_* instruction. Those instructions can't skip loading unused
-          * components before the last used component, so loading X, Y, Z, W separately
-          * actually loads X, XY, XYZ, XYZW, which unnecessarily increases VMEM return data
-          * transfers between the VMEM cache and the SIMDs, which wastes SIMD<->VMEM cache bandwidth.
-          * By allowing holes during VS input vectorization, VS input loads loading different
-          * components are always merged, so that no used or unused component is ever loaded twice.
-          */
-         if (s == MESA_SHADER_VERTEX) {
-            NIR_PASS(_, shader, nir_opt_vectorize_io, nir_var_shader_in, true);
-            vec_mode &= ~nir_var_shader_in;
-         }
-
-         if (vec_mode)
-            NIR_PASS(_, shader, nir_opt_vectorize_io, vec_mode, false);
-      }
-
-      /* Gather shader info; at least the I/O info likely changed
-       * and changes to only the I/O info are not reflected in nir_opt_varyings_progress.
-       */
-      nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
-
-      /* Recreate XFB info from intrinsics (nir_opt_varyings may have changed it). */
-      if (shader->xfb_info) {
-         nir_gather_xfb_info_from_intrinsics(shader);
-      }
-   }
-
-   /* Fill linked I/O info.
-    * This needs to be done after all optimizations are done and shader info gathered.
-    */
-   for (int i = 0; i < ARRAY_SIZE(graphics_shader_order); ++i) {
-      const mesa_shader_stage s = graphics_shader_order[i];
-      const mesa_shader_stage next = stages[s].info.next_stage;
-      if (!stages[s].nir || next == MESA_SHADER_NONE || !stages[next].nir)
-         continue;
-
-      radv_graphics_shaders_fill_linked_io_info(&stages[s], &stages[next]);
-   }
-}
-
-struct radv_ps_epilog_key
-radv_generate_ps_epilog_key(const struct radv_compiler_info *compiler_info, const struct radv_ps_epilog_state *state)
-{
-   unsigned col_format = 0, is_int8 = 0, is_int10 = 0, is_float32 = 0, z_format = 0, no_signed_zero = 0;
-   struct radv_ps_epilog_key key;
-
-   memset(&key, 0, sizeof(key));
-   memset(key.color_map, MESA_VK_ATTACHMENT_UNUSED, sizeof(key.color_map));
-
-   for (unsigned i = 0; i < state->color_attachment_count; ++i) {
-      unsigned cf;
-      unsigned cb_idx = state->color_attachment_mappings[i];
-      VkFormat fmt = state->color_attachment_formats[i];
-
-      if (fmt == VK_FORMAT_UNDEFINED || !(state->color_write_mask & (0xfu << (i * 4))) ||
-          cb_idx == MESA_VK_ATTACHMENT_UNUSED) {
-         cf = V_028714_SPI_SHADER_ZERO;
-      } else {
-         const bool blend_enable = (state->color_blend_enable >> i) & 0x1u;
-
-         cf = radv_choose_spi_color_format(compiler_info, fmt, blend_enable, state->need_src_alpha & (1 << i));
-
-         uint32_t comp_used = util_format_colormask(vk_format_description(fmt));
-
-         comp_used &= (state->color_write_mask >> (i * 4));
-         comp_used |= ((state->need_src_alpha >> i) & 0x1) << 3;
-
-         key.colors_needed |= comp_used << (4 * i);
-
-         if (format_ignores_signed_zero(fmt) || blend_enable)
-            no_signed_zero |= 1 << i;
-         if (format_is_int8(fmt))
-            is_int8 |= 1 << i;
-         if (format_is_int10(fmt))
-            is_int10 |= 1 << i;
-         if (format_is_float32(fmt))
-            is_float32 |= 1 << i;
-      }
-
-      col_format |= cf << (4 * i);
-
-      key.color_map[i] = state->color_attachment_mappings[i];
-   }
-
-   if (!(col_format & 0xf) && state->need_src_alpha & (1 << 0)) {
-      /* When a subpass doesn't have any color attachments, write the alpha channel of MRT0 when
-       * alpha coverage is enabled because the depth attachment needs it.
-       */
-      col_format |= V_028714_SPI_SHADER_32_AR;
-      key.color_map[0] = 0;
-      key.colors_needed |= 0x8;
-   }
-
-   /* The output for dual source blending should have the same format as the first output. */
-   if (state->mrt0_is_dual_src) {
-      assert(!(col_format >> 4));
-      col_format |= (col_format & 0xf) << 4;
-      key.color_map[1] = 1;
-      key.colors_needed |= (key.colors_needed & 0xf) << 4;
-      no_signed_zero |= 0x2;
-   }
-
-   z_format = ac_get_spi_shader_z_format(state->has_depth_output && !state->ignore_depth_output,
-                                         state->has_stencil_output && !state->ignore_stencil_output,
-                                         state->has_sample_mask_output && !state->lower_1bit_sample_mask_to_discard,
-                                         state->alpha_to_coverage_via_mrtz);
-
-   key.spi_shader_col_format = col_format;
-   key.color_is_int8 = compiler_info->ac->has_cb_lt16bit_int_clamp_bug ? is_int8 : 0;
-   key.color_is_int10 = compiler_info->ac->has_cb_lt16bit_int_clamp_bug ? is_int10 : 0;
-   key.enable_mrt_output_nan_fixup = compiler_info->key.enable_mrt_output_nan_fixup ? is_float32 : 0;
-   key.no_signed_zero = no_signed_zero;
-   key.colors_written = state->colors_written;
-   key.mrt0_is_dual_src = state->mrt0_is_dual_src && key.colors_needed & 0xf;
-   key.has_depth_output = state->has_depth_output;
-   key.has_stencil_output = state->has_stencil_output;
-   key.has_sample_mask_output = state->has_sample_mask_output;
-   key.alpha_to_coverage_via_mrtz = state->alpha_to_coverage_via_mrtz;
-   key.spi_shader_z_format = z_format;
-   key.alpha_to_one = state->alpha_to_one;
-   key.ignore_depth_output = state->ignore_depth_output;
-   key.ignore_stencil_output = state->ignore_stencil_output;
-   key.lower_1bit_sample_mask_to_discard = state->lower_1bit_sample_mask_to_discard;
-
-   return key;
 }
 
 static struct radv_ps_epilog_key
@@ -1611,7 +930,6 @@ radv_generate_graphics_state_key(const struct radv_compiler_info *compiler_info,
    memset(&key, 0, sizeof(key));
 
    key.lib_flags = lib_flags;
-   key.has_multiview_view_index = state->mv ? !!state->mv->view_mask : 0;
 
    if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_VI)) {
       key.vs.has_prolog = true;
@@ -1680,6 +998,8 @@ radv_generate_graphics_state_key(const struct radv_compiler_info *compiler_info,
 
    if (state->ms) {
       key.ms.sample_shading_enable = state->ms->sample_shading_enable;
+      if (state->ms->sample_shading_enable)
+         key.ms.min_sample_shading = state->ms->min_sample_shading;
       key.ms.max_sample_shading_enable = state->ms->sample_shading_enable && state->ms->min_sample_shading == 1;
 
       if (!BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) &&
@@ -1754,6 +1074,9 @@ radv_generate_graphics_state_key(const struct radv_compiler_info *compiler_info,
    if (key.vrs_may_be_enabled && compiler_info->ac->has_vrs_frag_pos_z_bug)
       key.adjust_frag_coord_z = true;
 
+   key.custom_sample_locs_may_be_enabled = BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_SAMPLE_LOCATIONS_ENABLE) ||
+                                           !state->ms || state->ms->sample_locations_enable;
+
    key.ps.color_outputs_need_epilog = color_outputs_need_ps_epilog(state, lib_flags);
    key.ps.epilog = radv_pipeline_generate_ps_epilog_key(compiler_info, state);
 
@@ -1825,379 +1148,14 @@ radv_generate_graphics_pipeline_key(const struct radv_device *device, const VkGr
 
       key.stage_info[s] = radv_pipeline_get_shader_key(compiler_info, stage, create_flags, pCreateInfo->pNext);
 
+      if (state->mv && state->mv->view_mask)
+         key.stage_info[s].multiview = true;
+
       if (s == MESA_SHADER_MESH && (state->shader_stages & VK_SHADER_STAGE_TASK_BIT_EXT))
          key.stage_info[s].has_task_shader = true;
    }
 
    return key;
-}
-
-static void
-radv_fill_shader_info_ngg(const struct radv_compiler_info *compiler_info, struct radv_shader_stage *stages,
-                          VkShaderStageFlagBits active_nir_stages)
-{
-   if (!compiler_info->key.use_ngg)
-      return;
-
-   if (stages[MESA_SHADER_VERTEX].nir && stages[MESA_SHADER_VERTEX].info.next_stage != MESA_SHADER_TESS_CTRL) {
-      stages[MESA_SHADER_VERTEX].info.is_ngg = true;
-   } else if (stages[MESA_SHADER_TESS_EVAL].nir) {
-      stages[MESA_SHADER_TESS_EVAL].info.is_ngg = true;
-   } else if (stages[MESA_SHADER_MESH].nir) {
-      stages[MESA_SHADER_MESH].info.is_ngg = true;
-   }
-
-   if (compiler_info->ac->gfx_level >= GFX11) {
-      if (stages[MESA_SHADER_GEOMETRY].nir)
-         stages[MESA_SHADER_GEOMETRY].info.is_ngg = true;
-   } else {
-      /* GFX10/GFX10.3 can't always enable NGG due to HW bugs/limitations. */
-      if (stages[MESA_SHADER_TESS_EVAL].nir && stages[MESA_SHADER_GEOMETRY].nir &&
-          stages[MESA_SHADER_GEOMETRY].nir->info.gs.invocations *
-                stages[MESA_SHADER_GEOMETRY].nir->info.gs.vertices_out >
-             256) {
-         /* Fallback to the legacy path if tessellation is
-          * enabled with extreme geometry because
-          * EN_MAX_VERT_OUT_PER_GS_INSTANCE doesn't work and it
-          * might hang.
-          */
-         stages[MESA_SHADER_TESS_EVAL].info.is_ngg = false;
-      }
-
-      struct radv_shader_stage *last_vgt_stage = NULL;
-      radv_foreach_stage (i, active_nir_stages) {
-         if (radv_is_last_vgt_stage(&stages[i])) {
-            last_vgt_stage = &stages[i];
-         }
-      }
-
-      if ((last_vgt_stage && last_vgt_stage->nir->xfb_info) ||
-          (compiler_info->key.no_ngg_gs && stages[MESA_SHADER_GEOMETRY].nir)) {
-         /* NGG needs to be disabled on GFX10/GFX10.3 when:
-          * - streamout is used because NGG streamout isn't supported
-          * - NGG GS is explictly disabled to workaround performance issues
-          */
-         if (stages[MESA_SHADER_TESS_EVAL].nir)
-            stages[MESA_SHADER_TESS_EVAL].info.is_ngg = false;
-         else
-            stages[MESA_SHADER_VERTEX].info.is_ngg = false;
-      }
-
-      if (stages[MESA_SHADER_GEOMETRY].nir) {
-         if (stages[MESA_SHADER_TESS_EVAL].nir)
-            stages[MESA_SHADER_GEOMETRY].info.is_ngg = stages[MESA_SHADER_TESS_EVAL].info.is_ngg;
-         else
-            stages[MESA_SHADER_GEOMETRY].info.is_ngg = stages[MESA_SHADER_VERTEX].info.is_ngg;
-      }
-
-      /* When pre-rasterization stages are compiled separately with shader objects, NGG GS needs to
-       * be disabled because if the next stage of VS/TES is GS and GS is unknown, it might use
-       * streamout but it's not possible to know that when compiling VS or TES only.
-       */
-      if (stages[MESA_SHADER_VERTEX].nir && stages[MESA_SHADER_VERTEX].info.next_stage == MESA_SHADER_GEOMETRY &&
-          !stages[MESA_SHADER_GEOMETRY].nir) {
-         stages[MESA_SHADER_VERTEX].info.is_ngg = false;
-      } else if (stages[MESA_SHADER_TESS_EVAL].nir &&
-                 stages[MESA_SHADER_TESS_EVAL].info.next_stage == MESA_SHADER_GEOMETRY &&
-                 !stages[MESA_SHADER_GEOMETRY].nir) {
-         stages[MESA_SHADER_TESS_EVAL].info.is_ngg = false;
-      } else if (stages[MESA_SHADER_GEOMETRY].nir &&
-                 (!stages[MESA_SHADER_VERTEX].nir && !stages[MESA_SHADER_TESS_EVAL].nir)) {
-         stages[MESA_SHADER_GEOMETRY].info.is_ngg = false;
-      }
-   }
-
-   /* Now that we know if ngg is used for geometry shaders, determine the subgroup size. */
-   if (stages[MESA_SHADER_GEOMETRY].nir) {
-      unsigned wave_size = stages[MESA_SHADER_GEOMETRY].info.is_ngg
-                              ? stages[MESA_SHADER_GEOMETRY].nir->info.min_subgroup_size
-                              : stages[MESA_SHADER_GEOMETRY].nir->info.max_subgroup_size;
-      stages[MESA_SHADER_GEOMETRY].nir->info.max_subgroup_size = wave_size;
-      stages[MESA_SHADER_GEOMETRY].nir->info.min_subgroup_size = wave_size;
-   }
-}
-
-static bool
-radv_consider_force_vrs(const struct radv_graphics_state_key *gfx_state, const struct radv_shader_stage *last_vgt_stage,
-                        const struct radv_shader_stage *fs_stage)
-{
-   if (!gfx_state->ps.force_vrs_enabled)
-      return false;
-
-   /* Mesh shaders aren't considered. */
-   if (last_vgt_stage->info.stage == MESA_SHADER_MESH)
-      return false;
-
-   if (last_vgt_stage->nir->info.outputs_written & VARYING_BIT_PRIMITIVE_SHADING_RATE)
-      return false;
-
-   /* VRS has no effect if there is no pixel shader. */
-   if (last_vgt_stage->info.next_stage == MESA_SHADER_NONE)
-      return false;
-
-   return true;
-}
-
-static mesa_shader_stage
-radv_get_next_stage(mesa_shader_stage stage, VkShaderStageFlagBits active_nir_stages)
-{
-   switch (stage) {
-   case MESA_SHADER_VERTEX:
-      if (active_nir_stages & VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) {
-         return MESA_SHADER_TESS_CTRL;
-      } else if (active_nir_stages & VK_SHADER_STAGE_GEOMETRY_BIT) {
-         return MESA_SHADER_GEOMETRY;
-      } else if (active_nir_stages & VK_SHADER_STAGE_FRAGMENT_BIT) {
-         return MESA_SHADER_FRAGMENT;
-      } else {
-         return MESA_SHADER_NONE;
-      }
-   case MESA_SHADER_TESS_CTRL:
-      return MESA_SHADER_TESS_EVAL;
-   case MESA_SHADER_TESS_EVAL:
-      if (active_nir_stages & VK_SHADER_STAGE_GEOMETRY_BIT) {
-         return MESA_SHADER_GEOMETRY;
-      } else if (active_nir_stages & VK_SHADER_STAGE_FRAGMENT_BIT) {
-         return MESA_SHADER_FRAGMENT;
-      } else {
-         return MESA_SHADER_NONE;
-      }
-   case MESA_SHADER_GEOMETRY:
-   case MESA_SHADER_MESH:
-      if (active_nir_stages & VK_SHADER_STAGE_FRAGMENT_BIT) {
-         return MESA_SHADER_FRAGMENT;
-      } else {
-         return MESA_SHADER_NONE;
-      }
-   case MESA_SHADER_TASK:
-      return MESA_SHADER_MESH;
-   case MESA_SHADER_FRAGMENT:
-      return MESA_SHADER_NONE;
-   default:
-      UNREACHABLE("invalid graphics shader stage");
-   }
-}
-
-static void
-radv_fill_shader_info(const struct radv_compiler_info *compiler_info, const enum radv_pipeline_type pipeline_type,
-                      const struct radv_graphics_state_key *gfx_state, struct radv_shader_stage *stages,
-                      VkShaderStageFlagBits active_nir_stages)
-{
-   radv_foreach_stage (i, active_nir_stages) {
-      bool consider_force_vrs = false;
-
-      if (radv_is_last_vgt_stage(&stages[i])) {
-         consider_force_vrs = radv_consider_force_vrs(gfx_state, &stages[i], &stages[MESA_SHADER_FRAGMENT]);
-      }
-
-      if (i == MESA_SHADER_FRAGMENT)
-         NIR_PASS(_, stages[i].nir, ac_nir_assign_fs_input_locations);
-
-      radv_nir_shader_info_pass(compiler_info, stages[i].nir, &stages[i].layout, &stages[i].key, gfx_state,
-                                pipeline_type, consider_force_vrs, &stages[i].info);
-   }
-
-   radv_nir_shader_info_link(compiler_info, gfx_state, stages);
-}
-
-static void
-radv_declare_pipeline_args(const struct radv_compiler_info *compiler_info, struct radv_shader_stage *stages,
-                           const struct radv_graphics_state_key *gfx_state, VkShaderStageFlagBits active_nir_stages,
-                           struct radv_shader_debug_info *debug)
-{
-   enum amd_gfx_level gfx_level = compiler_info->ac->gfx_level;
-
-   if (gfx_level >= GFX9 && stages[MESA_SHADER_TESS_CTRL].nir) {
-      radv_declare_shader_args(compiler_info, gfx_state, &stages[MESA_SHADER_TESS_CTRL], MESA_SHADER_VERTEX,
-                               &debug[MESA_SHADER_TESS_CTRL]);
-      stages[MESA_SHADER_TESS_CTRL].info.user_sgprs_locs = stages[MESA_SHADER_TESS_CTRL].args.user_sgprs_locs;
-      stages[MESA_SHADER_TESS_CTRL].info.inline_push_constant_mask =
-         stages[MESA_SHADER_TESS_CTRL].args.ac.inline_push_const_mask;
-
-      stages[MESA_SHADER_VERTEX].info.user_sgprs_locs = stages[MESA_SHADER_TESS_CTRL].info.user_sgprs_locs;
-      stages[MESA_SHADER_VERTEX].info.inline_push_constant_mask =
-         stages[MESA_SHADER_TESS_CTRL].info.inline_push_constant_mask;
-      stages[MESA_SHADER_VERTEX].args = stages[MESA_SHADER_TESS_CTRL].args;
-
-      active_nir_stages &= ~(1 << MESA_SHADER_VERTEX);
-      active_nir_stages &= ~(1 << MESA_SHADER_TESS_CTRL);
-   }
-
-   if (gfx_level >= GFX9 && stages[MESA_SHADER_GEOMETRY].nir) {
-      mesa_shader_stage pre_stage = stages[MESA_SHADER_TESS_EVAL].nir ? MESA_SHADER_TESS_EVAL : MESA_SHADER_VERTEX;
-      radv_declare_shader_args(compiler_info, gfx_state, &stages[MESA_SHADER_GEOMETRY], pre_stage,
-                               &debug[MESA_SHADER_GEOMETRY]);
-      stages[MESA_SHADER_GEOMETRY].info.user_sgprs_locs = stages[MESA_SHADER_GEOMETRY].args.user_sgprs_locs;
-      stages[MESA_SHADER_GEOMETRY].info.inline_push_constant_mask =
-         stages[MESA_SHADER_GEOMETRY].args.ac.inline_push_const_mask;
-
-      stages[pre_stage].info.user_sgprs_locs = stages[MESA_SHADER_GEOMETRY].info.user_sgprs_locs;
-      stages[pre_stage].info.inline_push_constant_mask = stages[MESA_SHADER_GEOMETRY].info.inline_push_constant_mask;
-      stages[pre_stage].args = stages[MESA_SHADER_GEOMETRY].args;
-      active_nir_stages &= ~(1 << pre_stage);
-      active_nir_stages &= ~(1 << MESA_SHADER_GEOMETRY);
-   }
-
-   u_foreach_bit (i, active_nir_stages) {
-      radv_declare_shader_args(compiler_info, gfx_state, &stages[i], MESA_SHADER_NONE, &debug[i]);
-      stages[i].info.user_sgprs_locs = stages[i].args.user_sgprs_locs;
-      stages[i].info.inline_push_constant_mask = stages[i].args.ac.inline_push_const_mask;
-   }
-}
-
-static struct radv_shader_binary *
-radv_create_gs_copy_shader(const struct radv_compiler_info *compiler_info, struct vk_pipeline_cache *cache,
-                           struct radv_shader_stage *gs_stage, const struct radv_graphics_state_key *gfx_state,
-                           struct radv_shader_debug_info *gs_copy_debug)
-{
-
-   const struct radv_shader_info *gs_info = &gs_stage->info;
-   nir_shader *nir = gs_stage->gs_copy_shader;
-
-   nir_validate_shader(nir, "after ac_nir_create_gs_copy_shader");
-   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
-
-   struct radv_shader_stage gs_copy_stage = {
-      .stage = MESA_SHADER_VERTEX,
-      .shader_blake3 = {0},
-      .key =
-         {
-            .optimisations_disabled = gs_stage->key.optimisations_disabled,
-            .keep_statistic_info = gs_stage->key.keep_statistic_info,
-            .keep_executable_info = gs_stage->key.keep_executable_info,
-         },
-   };
-   radv_nir_shader_info_init(gs_copy_stage.stage, MESA_SHADER_FRAGMENT, &gs_copy_stage.info);
-   radv_nir_shader_info_pass(compiler_info, nir, &gs_stage->layout, &gs_stage->key, gfx_state, RADV_PIPELINE_GRAPHICS,
-                             false, &gs_copy_stage.info);
-   gs_copy_stage.info.wave_size = 64;      /* Wave32 not supported. */
-   gs_copy_stage.info.workgroup_size = 64; /* HW VS: separate waves, no workgroups */
-   gs_copy_stage.info.so = gs_info->so;
-   gs_copy_stage.info.outinfo = gs_info->outinfo;
-   gs_copy_stage.info.force_vrs_per_vertex = gs_info->force_vrs_per_vertex;
-   gs_copy_stage.info.type = RADV_SHADER_TYPE_GS_COPY;
-
-   radv_declare_shader_args(compiler_info, gfx_state, &gs_copy_stage, MESA_SHADER_NONE, gs_copy_debug);
-   gs_copy_stage.info.user_sgprs_locs = gs_copy_stage.args.user_sgprs_locs;
-   gs_copy_stage.info.inline_push_constant_mask = gs_copy_stage.args.ac.inline_push_const_mask;
-
-   NIR_PASS(_, nir, ac_nir_lower_intrinsics_to_args, &gs_copy_stage.args.ac,
-            &(ac_nir_lower_intrinsics_to_args_options){.gfx_level = compiler_info->ac->gfx_level,
-                                                       .has_ls_vgpr_init_bug = compiler_info->ac->has_ls_vgpr_init_bug,
-                                                       .hw_stage = AC_HW_VERTEX_SHADER,
-                                                       .wave_size = 64,
-                                                       .workgroup_size = 64,
-                                                       .use_llvm = compiler_info->key.use_llvm});
-   NIR_PASS(_, nir, radv_nir_lower_abi, compiler_info->ac->gfx_level, &gs_copy_stage, gfx_state,
-            compiler_info->hw.address32_hi);
-
-   NIR_PASS(_, nir, ac_nir_lower_global_access, compiler_info->ac->gfx_level);
-   NIR_PASS(_, nir, nir_lower_int64);
-
-   struct radv_graphics_pipeline_key key = {0};
-   gs_copy_debug->dump_shader = radv_can_dump_shader(compiler_info, nir);
-
-   if (gs_copy_debug->dump_shader)
-      simple_mtx_lock(compiler_info->debug.shader_dump_mtx);
-
-   struct radv_shader_binary *gs_copy_binary =
-      radv_shader_nir_to_asm(compiler_info, &gs_copy_stage, &nir, 1, &key.gfx_state);
-
-   char *nir_string = NULL;
-   if (gs_copy_stage.key.keep_executable_info)
-      nir_string = radv_dump_nir_shaders(compiler_info, &nir, 1);
-
-   gs_copy_debug->nir_string = nir_string;
-   gs_copy_debug->stages = 1 << MESA_SHADER_VERTEX;
-   radv_shader_dump_asm(compiler_info, gs_copy_debug, gs_copy_binary, &gs_copy_stage.info);
-
-   if (gs_copy_debug->dump_shader)
-      simple_mtx_unlock(compiler_info->debug.shader_dump_mtx);
-
-   return gs_copy_binary;
-}
-
-static void
-radv_graphics_shaders_nir_to_asm(const struct radv_compiler_info *compiler_info, struct vk_pipeline_cache *cache,
-                                 struct radv_shader_stage *stages, const struct radv_graphics_state_key *gfx_state,
-                                 VkShaderStageFlagBits active_nir_stages, struct radv_shader_debug_info *debug,
-                                 struct radv_shader_binary **binaries, struct radv_shader_debug_info *gs_copy_debug,
-                                 struct radv_shader_binary **gs_copy_binary)
-{
-   for (int s = MESA_VULKAN_SHADER_STAGES - 1; s >= 0; s--) {
-      if (!(active_nir_stages & (1 << s)))
-         continue;
-
-      nir_shader *nir_shaders[2] = {stages[s].nir, NULL};
-      unsigned shader_count = 1;
-
-      /* On GFX9+, TES is merged with GS and VS is merged with TCS or GS. */
-      if (compiler_info->ac->gfx_level >= GFX9 &&
-          ((s == MESA_SHADER_GEOMETRY &&
-            (active_nir_stages & (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT))) ||
-           (s == MESA_SHADER_TESS_CTRL && (active_nir_stages & VK_SHADER_STAGE_VERTEX_BIT)))) {
-         mesa_shader_stage pre_stage;
-
-         if (s == MESA_SHADER_GEOMETRY && (active_nir_stages & VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)) {
-            pre_stage = MESA_SHADER_TESS_EVAL;
-         } else {
-            pre_stage = MESA_SHADER_VERTEX;
-         }
-
-         nir_shaders[0] = stages[pre_stage].nir;
-         nir_shaders[1] = stages[s].nir;
-         shader_count = 2;
-      }
-
-      int64_t stage_start = os_time_get_nano();
-
-      for (unsigned i = 0; i < shader_count; ++i)
-         debug[s].dump_shader |= radv_can_dump_shader(compiler_info, nir_shaders[i]);
-
-      bool dump_nir = debug[s].dump_shader && compiler_info->debug.dump_nir;
-
-      if (debug[s].dump_shader) {
-         simple_mtx_lock(compiler_info->debug.shader_dump_mtx);
-
-         if (dump_nir) {
-            for (uint32_t i = 0; i < shader_count; i++)
-               nir_print_shader(nir_shaders[i], stderr);
-         }
-      }
-
-      binaries[s] = radv_shader_nir_to_asm(compiler_info, &stages[s], nir_shaders, shader_count, gfx_state);
-
-      /* Dump NIR after nir_to_asm, because ACO modifies it. */
-      char *nir_string = NULL;
-      if (stages[s].key.keep_executable_info)
-         nir_string = radv_dump_nir_shaders(compiler_info, nir_shaders, shader_count);
-
-      debug[s].nir_string = nir_string;
-      for (uint32_t i = 0; i < shader_count; i++)
-         debug[s].stages |= 1 << nir_shaders[i]->info.stage;
-
-      radv_shader_dump_asm(compiler_info, &debug[s], binaries[s], &stages[s].info);
-
-      if (debug[s].dump_shader)
-         simple_mtx_unlock(compiler_info->debug.shader_dump_mtx);
-
-      if (stages[s].key.keep_executable_info && stages[s].spirv.size) {
-         debug[s].spirv = malloc(stages[s].spirv.size);
-         memcpy(debug[s].spirv, stages[s].spirv.data, stages[s].spirv.size);
-         debug[s].spirv_size = stages[s].spirv.size;
-      }
-
-      if (s == MESA_SHADER_GEOMETRY && !stages[s].info.is_ngg) {
-         *gs_copy_binary =
-            radv_create_gs_copy_shader(compiler_info, cache, &stages[MESA_SHADER_GEOMETRY], gfx_state, gs_copy_debug);
-      }
-
-      stages[s].feedback.duration += os_time_get_nano() - stage_start;
-
-      active_nir_stages &= ~(1 << nir_shaders[0]->info.stage);
-      if (nir_shaders[1])
-         active_nir_stages &= ~(1 << nir_shaders[1]->info.stage);
-   }
 }
 
 static void
@@ -2289,64 +1247,6 @@ radv_pipeline_load_retained_shaders(const struct radv_device *device, const VkGr
    }
 }
 
-static unsigned
-radv_get_num_raster_vertices_per_prim(enum amd_gfx_level gfx_level, const struct radv_shader_stage *stages,
-                                      const struct radv_graphics_state_key *gfx_state)
-{
-   unsigned vgt_outprim_type;
-
-   /* If VS or MS is present, it means we have all pre-rasterization shaders. We can't determine
-    * the raster primitive type without them.
-    */
-   if (!stages[MESA_SHADER_VERTEX].nir && !stages[MESA_SHADER_MESH].nir)
-      return 0; /* unknown */
-
-   /* The pre-raster primitive type is determined from enabled shaders and the input topology. */
-   if (stages[MESA_SHADER_GEOMETRY].nir) {
-      vgt_outprim_type = radv_conv_gl_prim_to_gs_out(stages[MESA_SHADER_GEOMETRY].nir->info.gs.output_primitive);
-   } else if (stages[MESA_SHADER_TESS_EVAL].nir) {
-      if (stages[MESA_SHADER_TESS_EVAL].nir->info.tess.point_mode) {
-         vgt_outprim_type = V_028A6C_POINTLIST;
-      } else {
-         vgt_outprim_type = radv_conv_tess_prim_to_gs_out(stages[MESA_SHADER_TESS_EVAL].nir->info.tess._primitive_mode);
-      }
-   } else if (stages[MESA_SHADER_MESH].nir) {
-      vgt_outprim_type = radv_conv_gl_prim_to_gs_out(stages[MESA_SHADER_MESH].nir->info.mesh.primitive_type);
-   } else {
-      if (gfx_state->ia.topology == V_008958_DI_PT_NONE)
-         return 0; /* unknown */
-
-      vgt_outprim_type = radv_conv_prim_to_gs_out(gfx_level, gfx_state->ia.topology, false);
-   }
-
-   /* The rasterized primitive type is determined from the pre-raster primitive type and the polygon mode. */
-   switch (vgt_outprim_type) {
-   case V_028A6C_POINTLIST:
-      return 1;
-
-   case V_028A6C_LINESTRIP:
-      return 2;
-
-   case V_028A6C_TRISTRIP:
-      if (!gfx_state->rs.polygon_mode_unknown) {
-         switch (gfx_state->rs.polygon_mode) {
-         case VK_POLYGON_MODE_POINT:
-            return 1;
-         case VK_POLYGON_MODE_LINE:
-            return 2;
-         default:
-            return 3;
-         }
-      }
-      break;
-
-   default:
-      UNREACHABLE("invalid vgt_outprim_type");
-   }
-
-   return 0;
-}
-
 static bool
 radv_is_fast_linking_enabled(const VkGraphicsPipelineCreateInfo *pCreateInfo)
 {
@@ -2426,391 +1326,6 @@ radv_skip_graphics_pipeline_compile(const struct radv_device *device, const VkGr
 }
 
 void
-radv_graphics_shaders_compile(const struct radv_compiler_info *compiler_info, struct vk_pipeline_cache *cache,
-                              struct radv_shader_stage *stages, const struct radv_graphics_state_key *gfx_state,
-                              bool is_internal, struct radv_retained_shaders *retained_shaders, bool noop_fs,
-                              struct radv_shader_debug_info *debug, struct radv_shader_binary **binaries,
-                              struct radv_shader_debug_info *gs_copy_debug, struct radv_shader_binary **gs_copy_binary)
-{
-   const bool nir_cache = compiler_info->enable_nir_cache;
-
-   for (unsigned s = 0; s < MESA_VULKAN_SHADER_STAGES; s++) {
-      if (stages[s].stage == MESA_SHADER_NONE)
-         continue;
-
-      int64_t stage_start = os_time_get_nano();
-
-      /* NIR might already have been imported from a library. */
-      if (!stages[s].nir) {
-         struct radv_spirv_to_nir_options options = {
-            .lower_view_index_to_zero = !gfx_state->has_multiview_view_index,
-            .lower_view_index_to_device_index = stages[s].key.view_index_from_device_index,
-         };
-         blake3_hash key;
-
-         if (nir_cache) {
-            radv_hash_graphics_spirv_to_nir(key, &stages[s], &options);
-            stages[s].nir = radv_pipeline_cache_lookup_nir(compiler_info, cache, s, key);
-         }
-         if (!stages[s].nir) {
-            stages[s].nir = radv_shader_spirv_to_nir(compiler_info, &stages[s], &options, is_internal);
-            if (nir_cache)
-               radv_pipeline_cache_insert_nir(compiler_info, cache, key, stages[s].nir);
-         }
-      }
-
-      stages[s].feedback.duration += os_time_get_nano() - stage_start;
-   }
-
-   if (retained_shaders) {
-      radv_pipeline_retain_shaders(retained_shaders, stages);
-   }
-
-   VkShaderStageFlagBits active_nir_stages = 0;
-   for (int i = 0; i < MESA_VULKAN_SHADER_STAGES; i++) {
-      if (stages[i].nir)
-         active_nir_stages |= mesa_to_vk_shader_stage(i);
-   }
-
-   if (compiler_info->ac->gfx_level < GFX11 && stages[MESA_SHADER_MESH].nir &&
-       BITSET_TEST(stages[MESA_SHADER_MESH].nir->info.system_values_read, SYSTEM_VALUE_WORKGROUP_ID)) {
-      nir_shader *mesh = stages[MESA_SHADER_MESH].nir;
-      nir_shader *task = stages[MESA_SHADER_TASK].nir;
-
-      /* Mesh shaders only have a 1D "vertex index" which we use
-       * as "workgroup index" to emulate the 3D workgroup ID.
-       */
-      nir_lower_compute_system_values_options o = {
-         .lower_workgroup_id_to_index = true,
-         .shortcut_1d_workgroup_id = true,
-         .num_workgroups[0] = task ? task->info.mesh.ts_mesh_dispatch_dimensions[0] : 0,
-         .num_workgroups[1] = task ? task->info.mesh.ts_mesh_dispatch_dimensions[1] : 0,
-         .num_workgroups[2] = task ? task->info.mesh.ts_mesh_dispatch_dimensions[2] : 0,
-      };
-
-      NIR_PASS(_, mesh, nir_lower_compute_system_values, &o);
-   }
-
-   radv_foreach_stage (i, active_nir_stages) {
-      mesa_shader_stage next_stage;
-
-      if (stages[i].next_stage != MESA_SHADER_NONE) {
-         next_stage = stages[i].next_stage;
-      } else {
-         next_stage = radv_get_next_stage(i, active_nir_stages);
-      }
-
-      radv_nir_shader_info_init(i, next_stage, &stages[i].info);
-   }
-
-   /* Determine if shaders uses NGG before linking because it's needed for some NIR pass. */
-   radv_fill_shader_info_ngg(compiler_info, stages, active_nir_stages);
-
-   if (stages[MESA_SHADER_GEOMETRY].nir) {
-      unsigned nir_gs_flags = nir_lower_gs_intrinsics_per_stream;
-
-      if (stages[MESA_SHADER_GEOMETRY].info.is_ngg) {
-         nir_gs_flags |= nir_lower_gs_intrinsics_count_primitives |
-                         nir_lower_gs_intrinsics_count_vertices_per_primitive |
-                         nir_lower_gs_intrinsics_overwrite_incomplete;
-      }
-
-      NIR_PASS(_, stages[MESA_SHADER_GEOMETRY].nir, nir_lower_gs_intrinsics, nir_gs_flags);
-      NIR_PASS(_, stages[MESA_SHADER_GEOMETRY].nir, nir_lower_vars_to_ssa);
-   }
-
-   if (stages[MESA_SHADER_TESS_CTRL].nir && stages[MESA_SHADER_TESS_EVAL].nir) {
-      /* Copy TCS info into the TES info */
-      merge_tess_info(&stages[MESA_SHADER_TESS_EVAL].nir->info, &stages[MESA_SHADER_TESS_CTRL].nir->info);
-   }
-
-   unsigned num_raster_vertices_per_prim =
-      radv_get_num_raster_vertices_per_prim(compiler_info->ac->gfx_level, stages, gfx_state);
-
-   if (stages[MESA_SHADER_FRAGMENT].nir) {
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, radv_nir_lower_fs_barycentric, gfx_state,
-               num_raster_vertices_per_prim);
-
-      /* frag_depth = gl_FragCoord.z broadcasts to all samples of the fragment shader invocation,
-       * so only optimize it away if we know there is only one sample per invocation.
-       * Because we don't know if sample shading is used with factor 1.0f, this means
-       * we only optimize single sampled shaders.
-       */
-      if ((gfx_state->lib_flags & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT) &&
-          !gfx_state->dynamic_rasterization_samples && gfx_state->ms.rasterization_samples == 0)
-         NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_fragdepth);
-
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, radv_nir_opt_fs_builtins, gfx_state, num_raster_vertices_per_prim);
-   }
-
-   if (stages[MESA_SHADER_VERTEX].nir && !gfx_state->vs.has_prolog)
-      NIR_PASS(_, stages[MESA_SHADER_VERTEX].nir, radv_nir_optimize_vs_inputs_to_const, gfx_state);
-
-   radv_foreach_stage (i, active_nir_stages) {
-      int64_t stage_start = os_time_get_nano();
-
-      if (i == MESA_SHADER_FRAGMENT && stages[MESA_SHADER_MESH].nir) {
-         nir_foreach_shader_in_variable (var, stages[i].nir) {
-            /* These variables are implicitly per-primitive when used with mesh->fragment stages
-             * and this can't be determined with only the FS.
-             * nir_opt_varyings relies on inputs and outputs agreeing on per-primitive.
-             */
-            if (var->data.location == VARYING_SLOT_PRIMITIVE_ID || var->data.location == VARYING_SLOT_VIEWPORT ||
-                var->data.location == VARYING_SLOT_LAYER) {
-               var->data.per_primitive = true;
-            }
-         }
-      }
-
-      radv_nir_lower_io(stages[i].nir);
-
-      /* Scalarize all I/O, because nir_opt_varyings and nir_opt_vectorize_io expect all I/O to be scalarized.
-       * Scalar IO is also required by ac_nir_lower_fs_input_loads.
-       */
-      if (i == MESA_SHADER_FRAGMENT || !stages[i].key.optimisations_disabled) {
-         NIR_PASS(_, stages[i].nir, nir_lower_io_to_scalar, nir_var_shader_in | nir_var_shader_out, NULL, NULL);
-
-         /* Eliminate useless vec->mov copies resulting from scalarization. */
-         NIR_PASS(_, stages[i].nir, nir_opt_copy_prop);
-         NIR_PASS(_, stages[i].nir, nir_opt_constant_folding);
-      }
-
-      stages[i].feedback.duration += os_time_get_nano() - stage_start;
-   }
-
-   if (stages[MESA_SHADER_FRAGMENT].nir) {
-      /* Inter-shader code motion in nir_opt_varyings only works with FS inputs that are loaded only once,
-       * so move all input loads to the entry block, so that CSE can deduplicate them, which increases
-       * the likelihood of there being only one load per FS input component.
-       *
-       * This only moves FS input loads to the end of the entry block.
-       */
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_move_to_top,
-               nir_move_to_entry_block_only | nir_move_to_top_input_loads_simple);
-
-      if ((!num_raster_vertices_per_prim || num_raster_vertices_per_prim == 2) &&
-          gfx_state->smooth_lines_may_be_enabled)
-         NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_lower_poly_line_smooth, RADV_NUM_SMOOTH_AA_SAMPLES);
-
-      if (!gfx_state->ps.color_outputs_need_epilog) {
-         NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, radv_nir_remap_color_attachment, gfx_state);
-
-         NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, radv_nir_trim_fs_exports, &gfx_state->ps.epilog,
-                  gfx_state->ps.mrt0_alpha_is_dead);
-
-         NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_copy_prop);
-         NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_dce);
-         NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_dead_cf);
-      }
-
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, radv_nir_lower_fs_input_attachment);
-
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_cse);
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_copy_prop);
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, nir_opt_dce);
-
-      const bool vrs_may_be_enabled =
-         gfx_state->vrs_may_be_enabled && !(stages[MESA_SHADER_FRAGMENT].nir->info.fs.sample_mask_in_declared ||
-                                            stages[MESA_SHADER_FRAGMENT].nir->info.fs.sample_mask_out_declared);
-
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, radv_nir_lower_opt_fs_frag_pos, vrs_may_be_enabled,
-               gfx_state->ms.sample_shading_enable || stages[MESA_SHADER_FRAGMENT].nir->info.fs.uses_sample_shading);
-
-      ac_nir_lower_sample_mask_in_options lower_sample_mask_in_options = {0};
-
-      if (stages[MESA_SHADER_FRAGMENT].nir->info.fs.uses_sample_shading || gfx_state->ms.max_sample_shading_enable) {
-         lower_sample_mask_in_options.behavior = ac_nir_lower_samplemask_sample_shading_max;
-      } else if (gfx_state->ms.sample_shading_enable) {
-         lower_sample_mask_in_options.behavior = ac_nir_lower_samplemask_sample_shading_partial;
-         lower_sample_mask_in_options.ps_iter_samples = gfx_state->ms.ps_iter_samples;
-      } else if (!gfx_state->dynamic_rasterization_samples && gfx_state->ms.rasterization_samples == 0) {
-         lower_sample_mask_in_options.behavior = ac_nir_lower_samplemask_1sample_no_vrs;
-      } else {
-         lower_sample_mask_in_options.behavior = ac_nir_lower_samplemask_unknown_states_no_sample_shading;
-      }
-
-      NIR_PASS(_, stages[MESA_SHADER_FRAGMENT].nir, ac_nir_lower_sample_mask_in, &lower_sample_mask_in_options);
-   }
-
-   radv_foreach_stage (i, active_nir_stages) {
-      if (!radv_is_last_vgt_stage(&stages[i]))
-         continue;
-
-      /* Lower mesh shader draw ID to zero prevent app bugs from triggering undefined behaviour. */
-      if (i == MESA_SHADER_MESH && stages[i].info.ms.has_task &&
-          BITSET_TEST(stages[i].nir->info.system_values_read, SYSTEM_VALUE_DRAW_ID))
-         radv_nir_lower_draw_id_to_zero(stages[i].nir);
-
-      if (i != MESA_SHADER_MESH && radv_should_export_multiview(&stages[i], gfx_state))
-         NIR_PASS(_, stages[i].nir, radv_nir_export_multiview);
-
-      uint64_t remove_as_varying = VARYING_BIT_PSIZ | VARYING_BIT_LAYER;
-      uint64_t remove_as_sysval = 0;
-
-      /* Remove all varyings when the fragment shader is a noop. */
-      if (noop_fs)
-         remove_as_varying |= ~0ull;
-
-      /* Remove PSIZ from shaders when it's not needed.
-       * This is typically produced by translation layers like Zink or d3d9 DXVK.
-       */
-      if (num_raster_vertices_per_prim > 1)
-         remove_as_sysval |= VARYING_BIT_PSIZ;
-
-      if (gfx_state->rs.rasterizer_discard) {
-         remove_as_sysval |= ~0ull;
-         remove_as_varying |= ~0ull;
-      }
-
-      NIR_PASS(_, stages[i].nir, nir_remove_outputs, MESA_SHADER_FRAGMENT, remove_as_varying, remove_as_sysval);
-      break;
-   }
-
-   radv_foreach_stage (i, active_nir_stages) {
-      int64_t stage_start = os_time_get_nano();
-
-      ac_nir_lower_indirect_derefs_early(stages[i].nir);
-      NIR_PASS(_, stages[i].nir, nir_lower_vars_to_ssa);
-
-      radv_optimize_nir(stages[i].nir, stages[i].key.optimisations_disabled);
-
-      stages[i].feedback.duration += os_time_get_nano() - stage_start;
-   }
-
-   /* Optimize varyings on lowered shader I/O (more efficient than optimizing I/O derefs). */
-   radv_graphics_shaders_link_varyings(stages, compiler_info->ac->gfx_level);
-
-   /* Optimize constant clip/cull distance after linking to operate on scalar io in the last
-    * pre raster stage.
-    */
-   radv_foreach_stage (
-      i, active_nir_stages &
-            (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT | VK_SHADER_STAGE_GEOMETRY_BIT)) {
-      if (stages[i].key.optimisations_disabled)
-         continue;
-
-      int64_t stage_start = os_time_get_nano();
-
-      NIR_PASS(_, stages[i].nir, nir_opt_clip_cull_const);
-
-      stages[i].feedback.duration += os_time_get_nano() - stage_start;
-   }
-
-   radv_foreach_stage (i, active_nir_stages) {
-      int64_t stage_start = os_time_get_nano();
-
-      /* Indirect lowering must be called after the radv_optimize_nir() loop
-       * has been called at least once. Otherwise indirect lowering can
-       * bloat the instruction count of the loop and cause it to be
-       * considered too large for unrolling.
-       *
-       * We want to do this as late as possible because scratch access isn't
-       * very optimizable. We lower smaller arrays to SSA earlier with
-       * ac_nir_lower_indirect_derefs_early, because that can actually enable
-       * optimizations.
-       */
-      bool indirect_derefs_lowered = false;
-      NIR_PASS(indirect_derefs_lowered, stages[i].nir, ac_nir_lower_indirect_derefs);
-      NIR_PASS(_, stages[i].nir, nir_lower_vars_to_ssa);
-      if (indirect_derefs_lowered && !stages[i].key.optimisations_disabled)
-         radv_optimize_nir(stages[i].nir, false);
-
-      stages[i].feedback.duration += os_time_get_nano() - stage_start;
-   }
-
-   radv_fill_shader_info(compiler_info, RADV_PIPELINE_GRAPHICS, gfx_state, stages, active_nir_stages);
-
-   /* Remove the primitive shading rate output if VRS flat shading overrides it. */
-   radv_foreach_stage (i, active_nir_stages) {
-      if (!radv_is_last_vgt_stage(&stages[i]))
-         continue;
-
-      struct radv_shader_stage *fs_stage = &stages[MESA_SHADER_FRAGMENT];
-
-      if (fs_stage->nir && (fs_stage->info.ps.allow_flat_shading || fs_stage->info.ps.force_disable_vrs)) {
-         stages[i].info.force_vrs_per_vertex = false;
-
-         if (stages[i].info.outinfo.writes_primitive_shading_rate ||
-             stages[i].info.outinfo.writes_primitive_shading_rate_per_primitive) {
-            NIR_PASS(_, stages[i].nir, nir_remove_outputs, MESA_SHADER_FRAGMENT, 0, VARYING_BIT_PRIMITIVE_SHADING_RATE);
-
-            stages[i].info.outinfo.writes_primitive_shading_rate = false;
-            stages[i].info.outinfo.writes_primitive_shading_rate_per_primitive = false;
-            stages[i].nir->info.outputs_written &= ~VARYING_BIT_PRIMITIVE_SHADING_RATE;
-            stages[i].nir->info.per_primitive_outputs &= ~VARYING_BIT_PRIMITIVE_SHADING_RATE;
-         }
-      } else if (fs_stage->nir && fs_stage->info.ps.disallow_force_vrs_per_vertex &&
-                 stages[i].info.force_vrs_per_vertex) {
-         stages[i].info.force_vrs_per_vertex = false;
-         stages[i].info.outinfo.writes_primitive_shading_rate = false;
-
-         assert(!(stages[i].nir->info.outputs_written & ~stages[i].nir->info.per_primitive_outputs &
-                  VARYING_BIT_PRIMITIVE_SHADING_RATE));
-      }
-      break;
-   }
-
-   radv_declare_pipeline_args(compiler_info, stages, gfx_state, active_nir_stages, debug);
-
-   radv_foreach_stage (i, active_nir_stages) {
-      int64_t stage_start = os_time_get_nano();
-
-      radv_postprocess_nir(compiler_info, gfx_state, &stages[i]);
-
-      stages[i].feedback.duration += os_time_get_nano() - stage_start;
-   }
-
-   if (stages[MESA_SHADER_VERTEX].nir || stages[MESA_SHADER_TESS_EVAL].nir) {
-      struct radv_shader_stage *es_stage =
-         stages[MESA_SHADER_TESS_EVAL].nir ? &stages[MESA_SHADER_TESS_EVAL] : &stages[MESA_SHADER_VERTEX];
-      struct radv_shader_stage *gs_stage = stages[MESA_SHADER_GEOMETRY].nir ? &stages[MESA_SHADER_GEOMETRY] : NULL;
-      struct radv_shader_stage *stage = gs_stage ? gs_stage : es_stage;
-
-      if ((gs_stage ? gs_stage : es_stage)->info.is_ngg) {
-         gfx10_get_ngg_info(compiler_info, &es_stage->info, gs_stage ? &gs_stage->info : NULL, &stage->info.ngg_info);
-         stage->info.nir_shared_size = stage->info.ngg_info.lds_size;
-      }
-   }
-
-   if (stages[MESA_SHADER_GEOMETRY].nir && !stages[MESA_SHADER_GEOMETRY].info.is_ngg)
-      radv_get_legacy_gs_info(compiler_info, NULL, &stages[MESA_SHADER_GEOMETRY].info);
-
-   /* Compile NIR shaders to AMD assembly. */
-   radv_graphics_shaders_nir_to_asm(compiler_info, cache, stages, gfx_state, active_nir_stages, debug, binaries,
-                                    gs_copy_debug, gs_copy_binary);
-}
-
-void
-radv_graphics_shaders_create(struct radv_device *device, struct vk_pipeline_cache *cache, bool skip_shaders_cache,
-                             struct radv_shader **shaders, struct radv_shader_binary **binaries,
-                             struct radv_shader_debug_info *debug, struct radv_shader **gs_copy_shader,
-                             struct radv_shader_binary *gs_copy_binary, struct radv_shader_debug_info *gs_copy_debug)
-{
-   for (int i = 0; i < MESA_VULKAN_SHADER_STAGES; ++i) {
-      struct radv_shader_binary *binary = binaries[i];
-      if (binary)
-         shaders[i] = radv_shader_create(device, cache, binary, skip_shaders_cache, &debug[i]);
-   }
-   if (gs_copy_binary)
-      *gs_copy_shader = radv_shader_create(device, cache, gs_copy_binary, skip_shaders_cache, gs_copy_debug);
-}
-
-static bool
-radv_should_compute_pipeline_hash(const struct radv_device *device, const enum radv_pipeline_type pipeline_type,
-                                  bool fast_linking_enabled)
-{
-   const struct radv_physical_device *pdev = radv_device_physical(device);
-   const struct radv_instance *instance = radv_physical_device_instance(pdev);
-
-   /* Skip computing the pipeline hash when GPL fast-linking is enabled because these shaders aren't
-    * supposed to be cached and computing the hash is costly. Though, make sure it's always computed
-    * when RGP is enabled, otherwise ISA isn't reported.
-    */
-   return !fast_linking_enabled ||
-          ((instance->vk.trace_mode & RADV_TRACE_MODE_RGP) && pipeline_type == RADV_PIPELINE_GRAPHICS);
-}
-
-void
 radv_graphics_pipeline_state_finish(struct radv_device *device, struct radv_graphics_pipeline_state *gfx_state)
 {
    radv_pipeline_layout_finish(device, &gfx_state->layout);
@@ -2832,8 +1347,6 @@ radv_generate_graphics_pipeline_state(struct radv_device *device, const VkGraphi
 {
    VK_FROM_HANDLE(radv_pipeline_layout, pipeline_layout, pCreateInfo->layout);
    const VkPipelineCreateFlags2 create_flags = vk_graphics_pipeline_create_flags(pCreateInfo);
-   const bool fast_linking_enabled = radv_is_fast_linking_enabled(pCreateInfo);
-   enum radv_pipeline_type pipeline_type = RADV_PIPELINE_GRAPHICS;
    VkResult result;
 
    memset(gfx_state, 0, sizeof(*gfx_state));
@@ -2843,7 +1356,6 @@ radv_generate_graphics_pipeline_state(struct radv_device *device, const VkGraphi
       const VkGraphicsPipelineLibraryCreateInfoEXT *lib_info =
          vk_find_struct_const(pCreateInfo->pNext, GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT);
       needed_lib_flags = lib_info ? lib_info->flags : 0;
-      pipeline_type = RADV_PIPELINE_GRAPHICS_LIB;
    }
 
    radv_pipeline_layout_init(device, &gfx_state->layout, false);
@@ -2852,16 +1364,30 @@ radv_generate_graphics_pipeline_state(struct radv_device *device, const VkGraphi
    const VkPipelineLibraryCreateInfoKHR *libs_info =
       vk_find_struct_const(pCreateInfo->pNext, PIPELINE_LIBRARY_CREATE_INFO_KHR);
    if (libs_info) {
+      blake3_hash lib_hashes[4] = {0};
+      struct mesa_blake3 ctx;
+
       for (uint32_t i = 0; i < libs_info->libraryCount; i++) {
          VK_FROM_HANDLE(radv_pipeline, pipeline_lib, libs_info->pLibraries[i]);
          const struct radv_graphics_lib_pipeline *gfx_pipeline_lib = radv_pipeline_to_graphics_lib(pipeline_lib);
 
+         /* Hash libraries by flags to keep the key stable if the import order changes. */
+         if (gfx_pipeline_lib->lib_flags) {
+            const unsigned slot = ffs(gfx_pipeline_lib->lib_flags) - 1;
+            assert(slot < ARRAY_SIZE(lib_hashes));
+            memcpy(lib_hashes[slot], gfx_pipeline_lib->base.base.blake3, sizeof(blake3_hash));
+         }
+
          vk_graphics_pipeline_state_merge(&gfx_state->vk, &gfx_pipeline_lib->graphics_state);
 
-         radv_graphics_pipeline_import_layout(&gfx_state->layout, &gfx_pipeline_lib->layout);
+         radv_pipeline_layout_merge(&gfx_state->layout, &gfx_pipeline_lib->layout);
 
          needed_lib_flags &= ~gfx_pipeline_lib->lib_flags;
       }
+
+      _mesa_blake3_init(&ctx);
+      _mesa_blake3_update(&ctx, lib_hashes, sizeof(lib_hashes));
+      _mesa_blake3_final(&ctx, gfx_state->libs_blake3);
    }
 
    result = vk_graphics_pipeline_state_fill(&device->vk, &gfx_state->vk, pCreateInfo, NULL /* driver_mv */,
@@ -2871,10 +1397,9 @@ radv_generate_graphics_pipeline_state(struct radv_device *device, const VkGraphi
       goto fail;
 
    if (pipeline_layout)
-      radv_graphics_pipeline_import_layout(&gfx_state->layout, pipeline_layout);
+      radv_pipeline_layout_merge(&gfx_state->layout, pipeline_layout);
 
-   if (radv_should_compute_pipeline_hash(device, pipeline_type, fast_linking_enabled))
-      radv_pipeline_layout_hash(&gfx_state->layout);
+   radv_pipeline_layout_hash(&gfx_state->layout);
 
    gfx_state->compilation_required = !radv_skip_graphics_pipeline_compile(device, pCreateInfo);
    if (gfx_state->compilation_required) {
@@ -2920,6 +1445,8 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
 
    _mesa_blake3_update(&ctx, &gfx_state->key.gfx_state, sizeof(gfx_state->key.gfx_state));
 
+   _mesa_blake3_update(&ctx, gfx_state->libs_blake3, sizeof(gfx_state->libs_blake3));
+
    if (gfx_state->stages) {
       for (unsigned s = 0; s < MESA_VULKAN_SHADER_STAGES; s++) {
          const struct radv_shader_stage *stage = &gfx_state->stages[s];
@@ -2956,12 +1483,6 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
    struct radv_retained_shaders *retained_shaders = NULL;
 
    int64_t pipeline_start = os_time_get_nano();
-
-   if (radv_should_compute_pipeline_hash(device, pipeline->base.type, fast_linking_enabled)) {
-      radv_graphics_pipeline_hash(device, gfx_state, pipeline->base.blake3);
-
-      pipeline->base.pipeline_hash = *(uint64_t *)pipeline->base.blake3;
-   }
 
    /* Skip the shaders cache when any of the below are true:
     * - fast-linking is enabled because it's useless to cache unoptimized pipelines
@@ -3022,8 +1543,15 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
 
    struct radv_shader_debug_info debug[MESA_VULKAN_SHADER_STAGES] = {0};
    struct radv_shader_debug_info gs_copy_debug = {0};
-   radv_graphics_shaders_compile(compiler_info, cache, stages, &gfx_state->key.gfx_state, pipeline->base.is_internal,
-                                 retained_shaders, noop_fs, debug, binaries, &gs_copy_debug, &gs_copy_binary);
+   const VkShaderStageFlags nir_cache_misses = radv_graphics_shaders_lookup_nir(compiler_info, cache, stages);
+   radv_graphics_shaders_spirv_to_nir(compiler_info, stages, pipeline->base.is_internal);
+   radv_graphics_shaders_insert_nir(compiler_info, cache, stages, nir_cache_misses);
+
+   if (retained_shaders)
+      radv_pipeline_retain_shaders(retained_shaders, stages);
+
+   radv_graphics_shaders_compile(compiler_info, stages, &gfx_state->key.gfx_state, noop_fs, debug, binaries,
+                                 &gs_copy_debug, &gs_copy_binary);
    radv_graphics_shaders_create(device, cache, skip_shaders_cache, pipeline->base.shaders, binaries, debug,
                                 &pipeline->base.gs_copy_shader, gs_copy_binary, &gs_copy_debug);
 
@@ -3081,68 +1609,6 @@ done:
    return result;
 }
 
-struct radv_vgt_shader_key
-radv_get_vgt_shader_key(const struct radv_device *device, struct radv_shader **shaders,
-                        const struct radv_shader *gs_copy_shader)
-{
-   uint8_t hs_size = 64, gs_size = 64, vs_size = 64;
-   struct radv_shader *last_vgt_shader = NULL;
-   struct radv_vgt_shader_key key;
-
-   memset(&key, 0, sizeof(key));
-
-   if (shaders[MESA_SHADER_GEOMETRY]) {
-      last_vgt_shader = shaders[MESA_SHADER_GEOMETRY];
-   } else if (shaders[MESA_SHADER_TESS_EVAL]) {
-      last_vgt_shader = shaders[MESA_SHADER_TESS_EVAL];
-   } else if (shaders[MESA_SHADER_VERTEX]) {
-      last_vgt_shader = shaders[MESA_SHADER_VERTEX];
-   } else {
-      assert(shaders[MESA_SHADER_MESH]);
-      last_vgt_shader = shaders[MESA_SHADER_MESH];
-   }
-
-   vs_size = gs_size = last_vgt_shader->info.wave_size;
-   if (gs_copy_shader)
-      vs_size = gs_copy_shader->info.wave_size;
-
-   if (shaders[MESA_SHADER_TESS_CTRL])
-      hs_size = shaders[MESA_SHADER_TESS_CTRL]->info.wave_size;
-
-   key.tess = !!shaders[MESA_SHADER_TESS_CTRL];
-   key.gs = !!shaders[MESA_SHADER_GEOMETRY];
-   key.mesh = !!shaders[MESA_SHADER_MESH];
-   if (last_vgt_shader->info.is_ngg) {
-      key.ngg = 1;
-      key.ngg_passthrough = last_vgt_shader->info.is_ngg_passthrough;
-      key.ngg_wave_id_en = last_vgt_shader->info.ngg_wave_id_en;
-   }
-
-   key.hs_wave32 = hs_size == 32;
-   key.vs_wave32 = vs_size == 32;
-   key.gs_wave32 = gs_size == 32;
-
-   return key;
-}
-
-static void
-radv_pipeline_init_shader_stages_state(const struct radv_device *device, struct radv_graphics_pipeline *pipeline)
-{
-   for (unsigned i = 0; i < MESA_VULKAN_SHADER_STAGES; i++) {
-      bool shader_exists = !!pipeline->base.shaders[i];
-      if (shader_exists || i < MESA_SHADER_COMPUTE) {
-         if (shader_exists) {
-            pipeline->base.need_indirect_descriptors |=
-               radv_shader_need_indirect_descriptors(pipeline->base.shaders[i]);
-            pipeline->base.need_push_constants_upload |=
-               radv_shader_need_push_constants_upload(pipeline->base.shaders[i]);
-            pipeline->base.need_dynamic_descriptors_offset_addr |=
-               radv_shader_need_dynamic_descriptors_offset_addr(pipeline->base.shaders[i]);
-         }
-      }
-   }
-}
-
 static void
 radv_pipeline_init_extra(struct radv_graphics_pipeline *pipeline, const VkGraphicsPipelineCreateInfoRADV *radv_info,
                          const struct vk_graphics_pipeline_state *state)
@@ -3150,49 +1616,10 @@ radv_pipeline_init_extra(struct radv_graphics_pipeline *pipeline, const VkGraphi
    pipeline->custom_blend_mode = radv_info->custom_blend_mode;
 }
 
-bool
-radv_needs_null_export_workaround(const struct radv_device *device, const struct radv_shader *ps,
-                                  unsigned custom_blend_mode)
-{
-   const struct radv_physical_device *pdev = radv_device_physical(device);
-   const enum amd_gfx_level gfx_level = pdev->info.gfx_level;
-
-   if (!ps)
-      return false;
-
-   /* Ensure that some export memory is always allocated, for two reasons:
-    *
-    * 1) Correctness: The hardware ignores the EXEC mask if no export
-    *    memory is allocated, so KILL and alpha test do not work correctly
-    *    without this.
-    * 2) Performance: Every shader needs at least a NULL export, even when
-    *    it writes no color/depth output. The NULL export instruction
-    *    stalls without this setting.
-    *
-    * Don't add this to CB_SHADER_MASK.
-    *
-    * GFX10 supports pixel shaders without exports by setting both the
-    * color and Z formats to SPI_SHADER_ZERO. The hw will skip export
-    * instructions if any are present.
-    *
-    * GFX11 requires one color output, otherwise the DCC decompression does nothing.
-    *
-    * Primitive Ordered Pixel Shading also requires an export, otherwise interlocking doesn't work
-    * correctly before GFX11, and a hang happens on GFX11.
-    *
-    * fbfetch Z/S reads via input attachments expect pre-depth values (late-Z) to be returned but
-    * Z_ORDER has no effect without any exports.
-    */
-   return (gfx_level <= GFX9 || ps->info.ps.can_discard || ps->info.ps.pops || ps->info.ps.uses_fbfetch_output ||
-           (custom_blend_mode == V_028808_CB_DCC_DECOMPRESS_GFX11 && gfx_level >= GFX11)) &&
-          !radv_ps_writes_mrtz(&ps->info);
-}
-
 static VkResult
 radv_graphics_pipeline_import_binaries(struct radv_device *device, struct radv_graphics_pipeline *pipeline,
                                        const VkPipelineBinaryInfoKHR *binary_info)
 {
-   blake3_hash pipeline_hash;
    struct mesa_blake3 ctx;
 
    _mesa_blake3_init(&ctx);
@@ -3218,9 +1645,7 @@ radv_graphics_pipeline_import_binaries(struct radv_device *device, struct radv_g
       _mesa_blake3_update(&ctx, pipeline_binary->key, sizeof(pipeline_binary->key));
    }
 
-   _mesa_blake3_final(&ctx, pipeline_hash);
-
-   pipeline->base.pipeline_hash = *(uint64_t *)pipeline_hash;
+   _mesa_blake3_final(&ctx, pipeline->base.blake3);
 
    pipeline->has_pipeline_binaries = true;
 
@@ -3264,6 +1689,8 @@ radv_graphics_pipeline_init(struct radv_graphics_pipeline *pipeline, struct radv
    if (import_pipeline_binaries) {
       result = radv_graphics_pipeline_import_binaries(device, pipeline, binary_info);
    } else {
+      radv_graphics_pipeline_hash(device, &gfx_state, pipeline->base.blake3);
+
       if (gfx_state.compilation_required) {
          result =
             radv_graphics_pipeline_compile(pipeline, pCreateInfo, &gfx_state, device, cache, fast_linking_enabled);
@@ -3275,30 +1702,15 @@ radv_graphics_pipeline_init(struct radv_graphics_pipeline *pipeline, struct radv
       return result;
    }
 
-   radv_pipeline_init_multisample_state(device, pipeline, pCreateInfo, &gfx_state.vk);
+   pipeline->base.pipeline_hash = *(uint64_t *)pipeline->base.blake3;
 
    if (!radv_pipeline_has_stage(pipeline, MESA_SHADER_MESH))
       radv_pipeline_init_input_assembly_state(device, pipeline);
    radv_pipeline_init_dynamic_state(device, pipeline, &gfx_state.vk);
 
-   radv_pipeline_init_shader_stages_state(device, pipeline);
-
    pipeline->uses_out_of_order_rast = gfx_state.vk.rs->rasterization_order_amd == VK_RASTERIZATION_ORDER_RELAXED_AMD;
    pipeline->uses_vrs_attachment = radv_pipeline_uses_vrs_attachment(pipeline, &gfx_state.vk);
    pipeline->ignore_ds_state = gfx_state.vk.rp && !radv_pipeline_has_ds_attachments(gfx_state.vk.rp);
-
-   uint32_t push_constant_size = 0;
-   for (uint32_t i = 0; i < MESA_VULKAN_SHADER_STAGES; i++) {
-      const struct radv_shader *shader = pipeline->base.shaders[i];
-
-      if (!shader)
-         continue;
-
-      push_constant_size = MAX2(push_constant_size, shader->info.push_constant_size);
-   }
-
-   pipeline->base.push_constant_size = align(push_constant_size, 4);
-   pipeline->base.dynamic_offset_count = gfx_state.layout.dynamic_offset_count;
 
    const VkGraphicsPipelineCreateInfoRADV *radv_info =
       vk_find_struct_const(pCreateInfo->pNext, GRAPHICS_PIPELINE_CREATE_INFO_RADV);
@@ -3383,7 +1795,7 @@ radv_graphics_lib_pipeline_init(struct radv_graphics_lib_pipeline *pipeline, str
 
          vk_graphics_pipeline_state_merge(state, &gfx_pipeline_lib->graphics_state);
 
-         radv_graphics_pipeline_import_layout(&pipeline->layout, &gfx_pipeline_lib->layout);
+         radv_pipeline_layout_merge(&pipeline->layout, &gfx_pipeline_lib->layout);
 
          radv_graphics_pipeline_import_lib(device, &pipeline->base, gfx_pipeline_lib, import_pipeline_binaries);
 
@@ -3399,7 +1811,7 @@ radv_graphics_lib_pipeline_init(struct radv_graphics_lib_pipeline *pipeline, str
    radv_pipeline_import_graphics_info(device, &pipeline->base, pCreateInfo);
 
    if (pipeline_layout)
-      radv_graphics_pipeline_import_layout(&pipeline->layout, pipeline_layout);
+      radv_pipeline_layout_merge(&pipeline->layout, pipeline_layout);
 
    if (import_pipeline_binaries) {
       result = radv_graphics_pipeline_import_binaries(device, &pipeline->base, binary_info);
@@ -3410,11 +1822,18 @@ radv_graphics_lib_pipeline_init(struct radv_graphics_lib_pipeline *pipeline, str
       if (result != VK_SUCCESS)
          return result;
 
+      radv_graphics_pipeline_hash(device, &gfx_state, pipeline->base.base.blake3);
+
       result =
          radv_graphics_pipeline_compile(&pipeline->base, pCreateInfo, &gfx_state, device, cache, fast_linking_enabled);
 
       radv_graphics_pipeline_state_finish(device, &gfx_state);
    }
+
+   if (result != VK_SUCCESS)
+      return result;
+
+   pipeline->base.base.pipeline_hash = *(uint64_t *)pipeline->base.base.blake3;
 
    return result;
 }

@@ -486,6 +486,17 @@ gen_lsc_ex_desc_encode(const struct intel_device_info *devinfo,
    return result;
 }
 
+uint32_t
+gen_lsc_ex_desc_imm_encode(const struct intel_device_info *devinfo,
+                           enum lsc_opcode op,
+                           const gen_lsc_ex_desc *ex_desc)
+{
+   uint32_t imm;
+   ASSERTED uint32_t addr = gen_lsc_ex_desc_encode(devinfo, op, ex_desc, &imm);
+   assert(addr == 0);
+   return imm;
+}
+
 /**
  * Convert the provided binary representation of an SWSB annotation to a
  * gen_swsb.
@@ -1557,7 +1568,7 @@ struct gen_decoder {
 
          gen_range bits = { 127, 0 };
 
-         if constexpr (E::TYPE >= GEN_ENCODING_XE3P) {
+         if constexpr (E::TYPE >= GEN_ENCODING_XE3P_64BIT) {
             inst->send.combined_desc =
                get(bits(127, 112)) << 0 |
                get(bits(91, 80)) << 16 |

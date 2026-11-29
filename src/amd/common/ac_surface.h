@@ -89,7 +89,7 @@ struct legacy_surf_level {
    uint32_t slice_size_dw; /* in dwords; max = 4GB / 4. */
    unsigned nblk_x : 15;
    unsigned nblk_y : 15;
-   enum radeon_surf_mode mode : 2;
+   enum radeon_surf_mode mode;
 };
 
 struct legacy_surf_dcc_level {
@@ -223,6 +223,12 @@ struct gfx9_meta_equation {
    } u;
 };
 
+typedef struct {
+   uint16_t width;
+   uint8_t height;
+   uint8_t depth;
+} ac_block_extent;
+
 struct gfx12_hiz_layout {
    uint64_t offset;
    uint32_t size;
@@ -231,6 +237,7 @@ struct gfx12_hiz_layout {
    uint16_t height_in_tiles;
    uint8_t swizzle_mode;
    uint8_t alignment_log2;
+   ac_block_extent block256B_extent;
    struct {
       uint32_t offset;
       uint32_t size;
@@ -340,8 +347,6 @@ struct radeon_surf {
    uint8_t has_stencil : 1;
    /* This might be true even if micro_tile_mode isn't displayable or rotated. */
    uint8_t is_displayable : 1;
-   /* Thick tiling means 3D tiles. Use 3D compute workgroups for blits. (4x4x4 works well) */
-   uint8_t thick_tiling : 1;
    uint8_t first_mip_tail_level : 4;
 
    /* These are return values. Some of them can be set by the caller, but
@@ -376,6 +381,16 @@ struct radeon_surf {
    uint8_t meta_alignment_log2; /* DCC or HTILE */
    uint8_t cmask_alignment_log2;
    uint8_t alignment_log2;
+
+   /* The dimensions of one 256B block. (96bpp is treated as 32bpp)
+    * This can be smaller or bigger than 256B if 256B block dimensions don't exist.
+    */
+   ac_block_extent block256B_extent;
+
+   /* The dimensions of one 256B block of the stencil buffer, if present.
+    * This can be smaller or bigger than 256B if 256B block dimensions don't exist.
+    */
+   ac_block_extent stencil_block256B_extent;
 
    /* DRM format modifier. Set to DRM_FORMAT_MOD_INVALID to have addrlib
     * select tiling parameters instead.
@@ -616,6 +631,9 @@ bool ac_surface_supports_dcc_image_stores(enum amd_gfx_level gfx_level,
 
 void ac_compute_surface_modifier(const struct radeon_info *info, struct radeon_surf *surf,
                                  unsigned samples);
+
+bool ac_surface_is_meta_pipe_misaligned(const struct radeon_info *info, unsigned bpe,
+                                        unsigned num_samples, unsigned num_layers, bool is_depth);
 
 #ifdef __cplusplus
 }

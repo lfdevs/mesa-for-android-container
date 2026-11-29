@@ -9,6 +9,7 @@
 #include "nvk_mme.h"
 #include "nvk_physical_device.h"
 #include "nvk_shader.h"
+#include "nvk_shader_internal.h"
 
 #include "nir_builder.h"
 #include "vk_pipeline.h"
@@ -1103,6 +1104,18 @@ static void
 nvk_cmd_flush_process_state(struct nvk_cmd_buffer *cmd,
                             const VkGeneratedCommandsInfoEXT *info)
 {
+   if (info->shaderStages & VK_SHADER_STAGE_COMPUTE_BIT) {
+      assert(info->shaderStages == VK_SHADER_STAGE_COMPUTE_BIT);
+      nvk_cmd_flush_image_heap(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+      nvk_cmd_flush_sampler_heap(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+   } else if (info->shaderStages & NVK_SHADER_STAGE_GRAPHICS_BITS) {
+      assert(!(info->shaderStages & ~NVK_SHADER_STAGE_GRAPHICS_BITS));
+      nvk_cmd_flush_image_heap(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+      nvk_cmd_flush_sampler_heap(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+   } else {
+      UNREACHABLE("Unknown shader stage");
+   }
+
    struct nvk_descriptor_state *desc =
       nvk_get_descriptor_state_for_stages(cmd, info->shaderStages);
    nvk_cmd_buffer_flush_push_descriptors(cmd, desc);
@@ -1151,10 +1164,15 @@ nvk_CmdExecuteGeneratedCommandsEXT(VkCommandBuffer commandBuffer,
 
    if (layout->stages & VK_SHADER_STAGE_COMPUTE_BIT) {
       assert(info->shaderStages == VK_SHADER_STAGE_COMPUTE_BIT);
+
+      nvk_cmd_flush_image_heap(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+      nvk_cmd_flush_sampler_heap(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
       nvk_cmd_buffer_flush_push_descriptors(cmd, &cmd->state.cs.descriptors);
    } else if (layout->stages & NVK_SHADER_STAGE_GRAPHICS_BITS) {
       assert(!(layout->stages & ~NVK_SHADER_STAGE_GRAPHICS_BITS));
 
+      nvk_cmd_flush_image_heap(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+      nvk_cmd_flush_sampler_heap(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
       nvk_cmd_buffer_flush_push_descriptors(cmd, &cmd->state.gfx.descriptors);
       nvk_cmd_flush_gfx_dynamic_state(cmd);
 
@@ -1267,42 +1285,6 @@ build_copy_indierct_shader(void)
    return build.shader;
 }
 
-static struct nvk_shader *
-atomic_set_or_destroy_shader(struct nvk_device *dev,
-                             struct nvk_shader **shader_ptr,
-                             struct nvk_shader *shader,
-                             const VkAllocationCallbacks *alloc)
-{
-   struct nvk_shader *old_shader = p_atomic_cmpxchg(shader_ptr, NULL, shader);
-   if (old_shader == NULL) {
-      return shader;
-   } else {
-      vk_shader_destroy(&dev->vk, &shader->vk, alloc);
-      return old_shader;
-   }
-}
-
-static VkResult
-get_copy_indirect_shader(struct nvk_device *dev,
-                        struct nvk_shader **shader_out)
-{
-   struct nvk_shader *shader = p_atomic_read(&dev->copy_indirect);
-   if (shader != NULL) {
-      *shader_out = shader;
-      return VK_SUCCESS;
-   }
-
-   nir_shader *nir = build_copy_indierct_shader();
-   VkResult result = nvk_compile_nir_shader(dev, nir, &dev->vk.alloc, &shader);
-   if (result != VK_SUCCESS)
-      return result;
-
-   *shader_out = atomic_set_or_destroy_shader(dev, &dev->copy_indirect,
-                                              shader, &dev->vk.alloc);
-
-   return VK_SUCCESS;
-}
-
 VKAPI_ATTR void VKAPI_CALL
 nvk_CmdCopyMemoryIndirectKHR(VkCommandBuffer commandBuffer,
                              const VkCopyMemoryIndirectInfoKHR* info)
@@ -1316,7 +1298,8 @@ nvk_CmdCopyMemoryIndirectKHR(VkCommandBuffer commandBuffer,
       return;
 
    struct nvk_shader *shader;
-   result = get_copy_indirect_shader(dev, &shader);
+   result = nvk_get_internal_shader(dev, &dev->copy_indirect,
+                                    build_copy_indierct_shader, &shader);
    if (result != VK_SUCCESS) {
       vk_command_buffer_set_error(&cmd->vk, result);
       return;

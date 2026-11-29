@@ -268,10 +268,39 @@ afbcp-spec@khr_texture_compression_astc@sliced-3d-miptree-gl srgb-fp,Fail
 afbcp-spec@khr_texture_compression_astc@sliced-3d-miptree-gl srgb-fp@sRGB decode full precision,Fail
 
 # uprev Piglit in Mesa
+afbcp-spec@ext_multisampled_render_to_texture2@mrt,Fail
 glx@glx-copy-sub-buffer,Fail
+glx@glx-front-flush-after-swap,Fail
+glx@glx-read-back-after-swap -rgba,Fail
+glx@glx-read-back-after-swap,Fail
+spec@!opengl 1.0@gl-1.0-read-front-after-swap,Fail
 spec@!opengl 1.1@large-tex,Fail
+spec@!opengl 1.5@gl-1.5-gen-buffers-unique,Crash
 spec@arb_framebuffer_object@framebuffer-blit-oblong tall,Fail
+spec@ext_multisampled_render_to_texture2@mrt,Fail
 spec@ext_transform_feedback2@draw-auto offset,Fail
+spec@arb_shader_image_load_store@invalid,Crash
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/image1D/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/image1DArray/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/image2D/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/image2DArray/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/image2DMS/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/image2DRect/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/image3D/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/imageBuffer/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/imageCube/rgba32f,Fail
+spec@arb_shader_image_load_store@invalid@imageLoad/address bounds test/imageCubeArray/rgba32f,Fail
+spec@arb_shader_image_load_store@layer,Fail
+spec@arb_shader_image_load_store@layer@image2DMSArray/non-layered binding test,Fail
+spec@arb_shader_image_size@builtin,Fail
+spec@arb_shader_image_size@builtin@rgba16f/Fragment/imageCubeArray size test/16x16x6x1,Fail
+spec@arb_shader_image_size@builtin@rgba16i/Fragment/imageCubeArray size test/16x16x6x1,Fail
+spec@arb_shader_image_size@builtin@rgba16ui/Fragment/imageCubeArray size test/16x16x6x1,Fail
+spec@arb_shader_image_size@builtin@rgba32f/Fragment/imageCubeArray size test/16x16x6x1,Fail
+spec@arb_shader_image_size@builtin@rgba32i/Fragment/imageCubeArray size test/16x16x6x1,Fail
+spec@arb_shader_image_size@builtin@rgba32ui/Fragment/imageCubeArray size test/16x16x6x1,Fail
+spec@arb_shader_image_size@builtin@rgba8i/Fragment/imageCubeArray size test/16x16x6x1,Fail
+spec@arb_shader_image_size@builtin@rgba8ui/Fragment/imageCubeArray size test/16x16x6x1,Fail
 
 # Piglit tests require too much precision in alpha-to-coverage higher sample-counts
 spec@ext_framebuffer_multisample@alpha-to-coverage-dual-src-blend 6,Fail
@@ -314,3 +343,152 @@ dEQP-VK.rasterization.primitives.no_stipple.lines_factor_0,Fail
 dEQP-VK.rasterization.primitives.no_stipple.lines_factor_large,Fail
 
 dEQP-VK.api.driver_properties.conformance_version,Fail
+
+# VKCTS 1.4.6.2 -> 1.4.7.0 uprev
+# deqp-vk: ../src/panfrost/vulkan/panvk_vX_query_pool.c:75: panvk_v7_CreateQueryPool: Assertion `!"Unsupported query type"' failed.
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.dynamic_rendering.non_precise_queries_with_availability.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.15,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.8,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.dynamic_rendering.queries.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.non_precise_queries.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.15,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.8,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.non_precise_queries.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.15,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.8,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.non_precise_queries_with_availability.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.queries.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.15,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.8,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.queries.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.renderpass2.non_precise_queries_with_availability.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.15,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.8,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.renderpass2.queries.cmd_copy_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.15,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.15_15_15_15,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.1_2_4_8,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.1_2_4_8_16_32,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.5_10_5_10,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.8,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.8_1_1_8,Crash
+dEQP-VK.multiview.renderpass2.queries.get_query_pool_results.max_multi_view_view_count,Crash
+dEQP-VK.robustness.index_access.draw_indexed_indirect_pipeline_robustness_1_vert_frag,Crash
+dEQP-VK.robustness.index_access.draw_indexed_pipeline_robustness_1_vert_frag,Crash
