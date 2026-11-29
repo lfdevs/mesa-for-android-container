@@ -1855,7 +1855,7 @@ jobs:
 
       - name: Clone nixpkgs
         run: |
-          git clone --branch nixos-26.05 --depth 1 https://github.com/NixOS/nixpkgs.git "$HOME/nixpkgs"
+          git clone --branch nixos-26.11 --depth 1 https://github.com/NixOS/nixpkgs.git "$HOME/nixpkgs"
 
       - name: Set release name suffix
         shell: bash

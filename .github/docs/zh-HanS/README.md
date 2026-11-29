@@ -69,7 +69,7 @@ Termux native 版本在另一个仓库的 Releases 里：<https://github.com/lfd
 | openSUSE Tumbleweed | `opensuse_tumbleweed_arm64` | |
 | deepin 25 | `deepin_crimson_arm64` | |
 | AOSC OS | `aosc_arm64` | |
-| NixOS | `nixos_arm64` | 目前为 NixOS 26.05 |
+| NixOS | `nixos_arm64` | 目前为 NixOS 26.11 |
 | SteamOS | `steamos_arm64` | 构建时使用软件源的 [`main` 分支](https://holo-packages.steamos.cloud/archlinux-deckard/archlinux/main/) |
 
 1. 前往 [Releases](https://github.com/lfdevs/mesa-for-android-container/releases) 下载`.tar.gz`格式的安装包。请注意文件名中的 Linux 发行版后缀，如`debian_trixie_arm64`，只能安装发行版匹配的安装包。

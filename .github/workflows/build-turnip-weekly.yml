@@ -2165,7 +2165,7 @@ jobs:
 
       - name: Clone nixpkgs
         run: |
-          git clone --branch nixos-26.05 --depth 1 https://github.com/NixOS/nixpkgs.git "$HOME/nixpkgs"
+          git clone --branch nixos-26.11 --depth 1 https://github.com/NixOS/nixpkgs.git "$HOME/nixpkgs"
 
       - name: Set release name suffix
         shell: bash
@@ -2201,7 +2201,7 @@ jobs:
                          '  src = lib.cleanSource /mesa-for-android-container;')
           common.write_text(text)
 
-          # nixos-26.05 still provides wayland-protocols 1.48, while mesa/main
+          # nixos-26.11 still provides wayland-protocols 1.50, while mesa/main
           # declares the protocol version from its own wrap file.
           wrap = Path.home() / "mesa-for-android-container/subprojects/wayland-protocols.wrap"
           wrap_text = wrap.read_text()
