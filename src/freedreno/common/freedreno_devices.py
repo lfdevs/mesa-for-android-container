@@ -1530,6 +1530,15 @@ a8xx_base_raw_magic_regs = [
         [A6XXRegs.REG_A8XX_PC_MODE_CNTL,    0x00003f00],
     ]
 
+a8xx_rb_fdm_raw_magic_regs = a8xx_base_raw_magic_regs + [
+        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 0, 0x00000000],
+        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 1, 0x00000000],
+        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 2, 0x00000000],
+        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 3, 0x00000000],
+        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 4, 0x00000000],
+        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 5, 0x00000000],
+    ]
+
 a8xx_gen1 = GPUProps(
         reg_size_vec4 = 96,
         sysmem_ccu_color_cache_fraction = CCUColorCacheFraction.FULL.value,
@@ -1761,10 +1770,14 @@ add_gpus([
         GPUId(chip_id=0x44051401, name="Adreno (TM) 850"), # DRM/MSM
         GPUId(chip_id=0xffff44051401, name="Adreno (TM) 850"), # DRM/MSM fuse fallback
         GPUId(chip_id=0xffff44051431, name="Adreno (TM) 850"), # KGSL
+        GPUId(chip_id=0xffff44041430, name="Adreno (TM) 845"), # KGSL
     ], A6xxGPUInfo(
         CHIP.A8XX,
         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen2,
-         GPUProps(shading_rate_matches_vk = True)],
+         GPUProps(
+             shading_rate_matches_vk = True,
+             has_fdm_offset_gmem_clamping_disable = True,
+         )],
         num_ccu = 6,
         num_slices = 3,
         tile_align_w = 96,
@@ -1775,8 +1788,7 @@ add_gpus([
         cs_shared_mem_size = 32 * 1024,
         wave_granularity = 2,
         fibers_per_sp = 128 * 2 * 16,
-        highest_bank_bit = 16,
-        raw_magic_regs = a8xx_base_raw_magic_regs,
+        raw_magic_regs = a8xx_rb_fdm_raw_magic_regs,
     ))
 
 if __name__ == "__main__":
