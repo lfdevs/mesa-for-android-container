@@ -1,4 +1,5 @@
 # Mesa for Android Container
+
 Forked From [Mesa - The 3D Graphics Library](https://gitlab.freedesktop.org/mesa/mesa)
 
 **English** | [简体中文](docs/zh-HanS/README.md) | [繁體中文](docs/zh-HanT/README.md)
@@ -8,47 +9,59 @@ Forked From [Mesa - The 3D Graphics Library](https://gitlab.freedesktop.org/mesa
 A [Mesa](https://gitlab.freedesktop.org/mesa/mesa) build for containers on Android (PRoot, Chroot, LXC, Droidspaces, etc.), to support hardware acceleration with Adreno GPU.
 
 ## Features
-  - The Freedreno and Turnip driver in Mesa 26.0.0 and later versions supports Adreno 8xx GPU.
-  - Mesa drivers compiled in ARM64 Docker containers across multiple popular Linux distributions offer better compatibility and can be used in PRoot, Chroot, Droidspaces, and LXC containers hosted on Android.
-  - For some Adreno 6xx/7xx/8xx GPUs, the Freedreno driver can be used for OpenGL, OpenGL ES, and Vulkan, eliminating the need for Zink for graphics API call translation and significantly improving GPU utilization.
-  - Only drivers relevant to the vast majority of Android devices are compiled to reduce the package size.
-  - Supports using [Termux:X11](https://github.com/termux/termux-x11), [Anland](https://github.com/superturtlee/anland), and [Anland: Termux](https://github.com/lfdevs/anland-termux) as display services.
-  - Supports hardware video decoding and encoding through [Termux:VA](https://github.com/lfdevs/termux-va). You can follow this guide to try it out: [Termux:VA User Guide](https://github.com/lfdevs/termux-va/blob/main/doc/user-guide.md)
+
+- The Freedreno and Turnip driver in Mesa 26.0.0 and later versions supports Adreno 8xx GPU.
+- Mesa drivers compiled in ARM64 Docker containers across multiple popular Linux distributions offer better compatibility and can be used in PRoot, Chroot, Droidspaces, and LXC containers hosted on Android.
+- For some Adreno 6xx/7xx/8xx GPUs, the Freedreno driver can be used for OpenGL, OpenGL ES, and Vulkan, eliminating the need for Zink for graphics API call translation and significantly improving GPU utilization.
+- Only drivers relevant to the vast majority of Android devices are compiled to reduce the package size.
+- Supports using [Termux:X11](https://github.com/termux/termux-x11), [Anland](https://github.com/superturtlee/anland), and [Anland: Termux](https://github.com/lfdevs/anland-termux) as display services.
+- Supports hardware video decoding and encoding through [Termux:VA](https://github.com/lfdevs/termux-va). You can follow this guide to try it out: [Termux:VA User Guide](https://github.com/lfdevs/termux-va/blob/main/doc/user-guide.md)
 
 ## Compatibility
+
 This section only displays GPU models confirmed to be supported through actual testing by me and others, **it does not mean that other GPU models are unsupported**. You can search for your device's GPU model in the [freedreno_devices.py](https://github.com/lfdevs/mesa-for-android-container/blob/dev/adreno-main/src/freedreno/common/freedreno_devices.py) file (for example, search for `725` for Adreno 725). If the model has a complete device definition, it is likely supported. You are welcome to share how the driver runs on your device in [Issues](https://github.com/lfdevs/mesa-for-android-container/issues), which will help us improve the table below.
 
-|              GPU               |    OpenGL    |  OpenGL ES   |    Vulkan    |
-| :----------------------------: | :----------: | :----------: | :----------: |
-|         **Adreno 660**         | ✔️ Supported | ✔️ Supported | ✔️ Supported |
+| GPU | OpenGL | OpenGL ES | Vulkan |
+| :-: | :-: | :-: | :-: |
+| **Adreno 660** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
 | **Adreno 710/720/722/730/732/735/740/750** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
-|       **Adreno 810/829/830/840**       | ✔️ Supported | ✔️ Supported | ✔️ Supported |
+| **Adreno 810/829/830/840** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
 
 Experimental support: **Adreno 825** (by [**whitebelyash**](https://github.com/whitebelyash)), **Adreno 850**
 
 ## Installation
-This project's Releases provide two types of installation packages: one installable via the Linux distribution's package manager, and another that must be installed by direct extraction. If you need the latest Mesa features (such as **Adreno 8xx support**) or Anland support, please use an installation package of version `26.3.0` or newer.
+
+This project's Releases provide two types of installation packages: one installable via the Linux distribution's package manager, and another that must be installed by direct extraction. If you need the latest Mesa features (such as **Adreno 8xx support**) or **Anland and Termux:VA support**, please use an installation package of version `26.3.0` or newer.
+
+<details>
+<summary>About the unpatched Turnip driver</summary>
 
 If the Turnip driver from the standard release (whose release title doesn't have the `turnip-` prefix) fails to work properly, you can use the **unpatched Turnip driver** (whose release title does have the `turnip-` prefix) by directly installing it over the standard one.
 
-**PS:** The term "unpatched" mentioned in this project refers to the original patches from xMeM not being applied; however, some necessary patches (such as those for additional GPU support) will still be applied.
+**PS:** In this project, "unpatched" means that patches such as Termux:X11 DRI3, Anland, and Termux:VA are not applied. Some necessary patches, such as those adding support for more GPUs, are still applied.
+
+> [!NOTE]
+> For Adreno 7XX and 8XX GPUs, installing the unpatched Turnip driver should no longer be necessary. The patched Turnip driver in the standard package should work properly.
+
+</details>
 
 ### Using the Package Manager
+
 Depending on your Linux distribution, go to [Releases](https://github.com/lfdevs/mesa-for-android-container/releases) and download all corresponding packages for a specific release, then follow the installation instructions provided in the release notes. Below are the latest releases for some popular Linux distributions:
 
-| Linux Distribution |                                                            Latest Release                                                            |                                                           Unpatched Turnip driver                                                           |
-| :----------------: | :----------------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------: |
-|     Debian 13      |            [25.0.7-2+deb13u1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/debian%2F25.0.7-2-adreno)            |            [turnip-25.0.7-2+deb13u1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/debian%2F25.0.7-2-turnip)            |
-|  Ubuntu 24.04 LTS  | [25.0.7-0ubuntu0.24.04.2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/import%2F25.0.7-0ubuntu0.24.04.2-adreno) | [turnip-25.0.7-0ubuntu0.24.04.2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/import%2F25.0.7-0ubuntu0.24.04.2-turnip) |
-|     Fedora 43      |             [25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-25.2.7-4.fc43-adreno)             |               [turnip-25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-25.2.7-4.fc43)                |
-|     Arch Linux     |               [27.0.0-92](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261025-r2)               |              [turnip-27.0.0-90](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261025)              |
+| Linux Distribution | Latest Release | Unpatched Turnip driver |
+| :-: | :-: | :-: |
+| Debian 13 | [25.0.7-2+deb13u1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/debian%2F25.0.7-2-adreno) | [turnip-25.0.7-2+deb13u1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/debian%2F25.0.7-2-turnip) |
+| Ubuntu 24.04 LTS | [25.0.7-0ubuntu0.24.04.2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/import%2F25.0.7-0ubuntu0.24.04.2-adreno) | [turnip-25.0.7-0ubuntu0.24.04.2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/import%2F25.0.7-0ubuntu0.24.04.2-turnip) |
+| Fedora 43 | [25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-25.2.7-4.fc43-adreno) | [turnip-25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-25.2.7-4.fc43) |
+| Arch Linux | [27.0.0-92](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261025-r2) | ~~[turnip-27.0.0-90](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261025)~~ (usually not needed) |
 
-The Termux native version is available in the Releases of the other repository: <https://github.com/lfdevs/termux-packages/releases/latest>
+The Termux native version is available here: <https://github.com/lfdevs/termux-packages/releases/latest>
 
 ### Direct Extraction
 
 > [!NOTE]
-> The `.tar.gz` installation packages in Releases can only overwrite the existing Mesa drivers. To uninstall, you must manually delete the extracted files. These packages are intended for testing purposes only.
+> The `.tar.gz` installation packages in Releases can only overwrite the existing Mesa drivers. To uninstall, you must manually delete the extracted files.
 
 Currently, the "Direct Extraction" way supports the following Linux distributions:
 
@@ -72,14 +85,14 @@ Currently, the "Direct Extraction" way supports the following Linux distribution
 | NixOS | `nixos_arm64` | Currently NixOS 26.11 |
 | SteamOS | `steamos_arm64` | Builds use the [`main` branch](https://holo-packages.steamos.cloud/archlinux-deckard/archlinux/main/) of the package repository |
 
-1. Go to [Releases](https://github.com/lfdevs/mesa-for-android-container/releases) and download the `.tar.gz` installation packages. Please note the Linux distribution suffix in the filename, such as `debian_trixie_arm64`. You can only install the package that matches your distribution.
+1. Go to the [latest Release](https://github.com/lfdevs/mesa-for-android-container/releases/latest) and download the installation package. Please note the Linux distribution suffix in the filename, such as `debian_trixie_arm64`. You can only install the package that matches your distribution.
 
-| Standard Installation Package | Unpatched Turnip Installation Package (usually not needed) |
-| :-: | :-: |
-| [27.0.0-devel-20261025-r2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261025-r2) | [turnip-27.0.0-devel-20261025](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261025) |
+   | Standard Installation Package | ~~Unpatched Turnip Installation Package~~ (usually not needed) |
+   | :-: | :-: |
+   | [27.0.0-devel-20261025-r2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261025-r2) | ~~[turnip-27.0.0-devel-20261025](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261025)~~ |
 
-> [!NOTE]
-> For Adreno 7XX & 8XX, it should no longer be necessary to install unpatched Turnip drivers now. **Patched Turnip** from the standard release should work properly.
+<details>
+<summary>About Turnip weekly builds</summary>
 
 If you need the latest possible Mesa upstream features, you can use the **Turnip weekly builds**: [turnip-weekly](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-weekly)
 
@@ -88,22 +101,26 @@ If you need the latest possible Mesa upstream features, you can use the **Turnip
 > [!NOTE]
 > `turnip-weekly` is built weekly by GitHub Actions by pulling upstream mainline code and is **released directly without testing**, so various issues may occur. These issues are usually because upstream has not yet finished developing a certain feature, and it is necessary to wait for upstream to complete the development of that feature to resolve them. Therefore, when encountering issues with `turnip-weekly`, you can switch to other versions of the driver or wait for the next week's build.
 
-2.  Extract the installation package directly to the root directory.
+</details>
 
-```bash
-sudo tar -zxvf mesa-for-android-container_26.2.0-devel-xxxxxxxx_debian_trixie_arm64.tar.gz -C /
-```
-3.  Refresh the dynamic linker cache.
+2. Extract the installation package directly to the root directory.
 
-```bash
-sudo ldconfig
-```
+   ```bash
+   sudo tar -zxvf mesa-for-android-container*.tar.gz -C /
+   ```
 
-Uninstallation can be performed by referring to the following commands:
+3. Refresh the dynamic linker cache.
+
+   ```bash
+   sudo ldconfig
+   ```
+
+<details>
+<summary>Example uninstallation commands</summary>
 
 ```bash
 # Copy the file list output by this command
-tar tf mesa-for-android-container_26.2.0-devel-xxxxxxxx_debian_trixie_arm64.tar.gz | grep -v '/$' | tr '\n' ' ' ; echo
+tar tf mesa-for-android-container*.tar.gz | grep -v '/$' | tr '\n' ' ' ; echo
 cd /
 # Replace <file-list> with the actual file list
 sudo rm <file-list>
@@ -116,7 +133,11 @@ sudo dnf reinstall mesa-filesystem mesa-libglapi mesa-libgbm mesa-libEGL mesa-li
 # Arch Linux:
 sudo pacman -S mesa mesa-docs opencl-mesa vulkan-freedreno vulkan-mesa-implicit-layers vulkan-mesa-layers
 ```
+
+</details>
+
 ## Usage
+
 Specify the environment variable `MESA_LOADER_DRIVER_OVERRIDE` when running a specific program, as follows:
 
 ```bash
@@ -137,15 +158,18 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl
 >   vblank_mode=3 MESA_VK_WSI_PRESENT_MODE=mailbox
 >   ```
 >
-> - Versions `27.0.0-devel-20261025` and later enable [present wait fence](https://github.com/lfdevs/mesa-for-android-container/pull/96) by default for X11 and XWayland to avoid screen tearing in some applications and games. This may affect peak performance. If you do not need this feature, set `MESA_DRI3_DISABLE_PRESENT_WAIT_FENCE=1`.
+> - Versions `27.0.0-devel-20261025` and later enable [present wait fence](https://github.com/lfdevs/mesa-for-android-container/pull/96) by default for X11 and XWayland to avoid screen tearing in some applications and games. This may affect peak performance. If you do not need this feature, set `MESA_DRI3_DISABLE_PRESENT_WAIT_FENCE=1`. Conversely, set `MESA_DRI3_DISABLE_PRESENT_WAIT_FENCE=0` to force-enable it.
 
 ## Development
+
 If you are a developer and want to build the drivers from this project or contribute code, please refer to the [development documentation](docs/common/development.md).
 
 ## Contributing
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
 
 ## Benchmarks
+
 Detailed test results: [benchmark-result](docs/common/benchmark-result.md)
 
 | Device | SoC | GPU | Container Type | glmark2 | glmark2-es2 | vkmark |
@@ -156,12 +180,13 @@ Detailed test results: [benchmark-result](docs/common/benchmark-result.md)
 | OnePlus 15 | Snapdragon 8 Elite Gen 5 | Adreno 840 | PRoot | 3574 | 3621 | Not tested |
 
 ## Acknowledgements
-  - [Lucas Fryzek](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/21570): Author of the KGSL backend code for the Mesa Freedreno driver.
-  - [xMeM](https://github.com/xMeM/termux-packages/commit/401982b8d9eaef70669762bfff2a963341c65e52): For porting the Freedreno driver's KGSL backend to Termux:X11.
-  - [Robert Kirkman](https://github.com/robertkirkman/termux-packages/commit/06a959eeddf153cebd0d3ea1a6c2eb2921b5f786): For integrating and improving xMeM's patches.
-  - [Rob Clark](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38450): For adding Freedreno (including Turnip) support for Adreno Gen8 architecture (including Adreno 840).
-  - [whitebelyash](https://github.com/whitebelyash/mesa-tu8): Add experimental support for Adreno 825.
-  - [Termux maintenance team and contributors](https://github.com/termux/termux-packages/tree/master/packages/mesa): Developed a series of patches for the normal operation of Mesa drivers on Termux.
+
+- [Lucas Fryzek](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/21570): Author of the KGSL backend code for the Mesa Freedreno driver.
+- [xMeM](https://github.com/xMeM/termux-packages/commit/401982b8d9eaef70669762bfff2a963341c65e52): For porting the Freedreno driver's KGSL backend to Termux:X11.
+- [Robert Kirkman](https://github.com/robertkirkman/termux-packages/commit/06a959eeddf153cebd0d3ea1a6c2eb2921b5f786): For integrating and improving xMeM's patches.
+- [Rob Clark](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38450): For adding Freedreno (including Turnip) support for Adreno Gen8 architecture (including Adreno 840).
+- [whitebelyash](https://github.com/whitebelyash/mesa-tu8): Add experimental support for Adreno 825.
+- [Termux maintenance team and contributors](https://github.com/termux/termux-packages/tree/master/packages/mesa): Developed a series of patches for the normal operation of Mesa drivers on Termux.
 
 ## Star History
 
