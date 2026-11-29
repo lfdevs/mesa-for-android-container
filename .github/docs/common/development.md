@@ -12,9 +12,10 @@ There are six workflows in this repository, briefly introduced below:
 
 | File | Name | Applicable Branches | Build Target |
 | :-: | :-: | - | - |
-| `build.yml` | Build | `dev/adreno-main`, etc. | Latest standard installation packages |
+| `build.yml` | Build | `dev/adreno-main`, etc. | Latest standard installation packages for Adreno GPUs |
 | `build-turnip.yml` | Build Turnip | `turnip-main`, etc. | Latest unpatched Turnip drivers |
 | `build-turnip-weekly.yml` | Build Turnip Weekly | Use upstream `main` branch and apply patches in the `patches/turnip-weekly` directory of the `ci` branch | Turnip Weekly Builds |
+| `build-panvk.yml` | Build PanVK | `dev/mali-main`, etc. | Latest PanVK drivers for Mali GPUs |
 | `build-debian.yml` | Build Debian Packages | `adreno-debian-trixie`, `turnip-debian-trixie`, etc. | Debian installation packages installable via `apt` |
 | `build-ubuntu.yml` | Build Ubuntu Packages | `adreno-ubuntu-noble-updates`, `turnip-ubuntu-noble-updates`, etc. | Ubuntu installation packages installable via `apt` |
 | `build-fedora.yml` | Build Fedora Packages | `adreno-fedora-f43`, `turnip-fedora-f43`, etc. | Fedora installation packages installable via `dnf` |
