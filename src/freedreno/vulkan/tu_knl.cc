@@ -252,6 +252,19 @@ tu_device_get_gpu_timestamp(struct tu_device *dev,
    return dev->instance->knl->device_get_gpu_timestamp(dev, ts);
 }
 
+VkResult
+tu_device_get_calibrated_timestamps(struct tu_device *dev,
+                                    uint32_t count,
+                                    const VkCalibratedTimestampInfoKHR *infos,
+                                    uint64_t *ts,
+                                    uint64_t *max_deviation)
+{
+   if (!dev->instance->knl->device_get_calibrated_timestamps)
+      return VK_ERROR_FEATURE_NOT_PRESENT;
+
+   return dev->instance->knl->device_get_calibrated_timestamps(dev, count, infos, ts, max_deviation);
+}
+
 int
 tu_device_get_suspend_count(struct tu_device *dev,
                             uint64_t *suspend_count)
@@ -278,6 +291,15 @@ int
 tu_drm_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
 {
    return dev->instance->knl->submitqueue_new(dev, queue);
+}
+
+void
+tu_device_trace_submission_complete(struct tu_device *dev,
+                                    struct tu_u_trace_submission_data *u_trace_submission_data)
+{
+   if (!dev->instance->knl->device_trace_submission_complete)
+      return;
+   dev->instance->knl->device_trace_submission_complete(dev, u_trace_submission_data);
 }
 
 void

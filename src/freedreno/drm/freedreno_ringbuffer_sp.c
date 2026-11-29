@@ -362,12 +362,10 @@ fd_submit_sp_flush(struct fd_submit *submit, int in_fence_fd, bool use_fence_fd)
 
    bool has_shared = fd_submit_sp_flush_prep(submit, in_fence_fd, out_fence);
 
-   /* KGSL must still wait for implicit client fences when a compositor only
-    * requests an explicit fence for its output.
+   /* An output fence alone does not mean client buffers are explicitly synced.
+    * In particular, KGSL must retain implicit waits in that case.
     */
-   bool explicit_sync = in_fence_fd != -1 ||
-                        (out_fence->use_fence_fd && !is_kgsl);
-   if (explicit_sync && !dev->disable_explicit_sync_heuristic)
+   if ((in_fence_fd != -1) && !dev->disable_explicit_sync_heuristic)
       pipe->no_implicit_sync = true;
 
    /* The rule about skipping submit merging with shared buffers is only

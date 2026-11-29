@@ -363,10 +363,28 @@ ac_spm_init_muxsel(const struct radeon_info *info,
    union ac_spm_muxsel *muxsel = &counter->muxsel;
 
    if (info->gfx_level >= GFX11) {
+      uint32_t instance = mapping->instance_index;
+
+      if (block->b->b->gpu_block == SQ_WGP) {
+         /* The muxsel instance of SQ_WGP counts two per WGP. With WGP n's
+          * instance at n, programming WGP n alone reads 0 for n > 0. This
+          * was measured on GFX11.5; GFX12 is assumed to match.
+          */
+         instance = 2 * instance;
+      } else if (block->b->b->gpu_block == GL2C) {
+         /* The muxsel instances of the GL2C channels are interleaved: the
+          * first half of the channels are at the even instances and the
+          * second half at the odd ones. Measured on GFX11.5 with 8 channels;
+          * other channel counts and GFX12 are assumed to match.
+          */
+         const uint32_t half = block->num_instances / 2;
+         instance = instance < half ? 2 * instance : 2 * (instance - half) + 1;
+      }
+
       muxsel->gfx11.counter = counter_idx;
       muxsel->gfx11.block = block->b->b->spm_block_select;
       muxsel->gfx11.shader_array = mapping->sa_index;
-      muxsel->gfx11.instance = mapping->instance_index;
+      muxsel->gfx11.instance = instance;
    } else {
       muxsel->gfx10.counter = counter_idx;
       muxsel->gfx10.block = block->b->b->spm_block_select;
@@ -376,10 +394,11 @@ ac_spm_init_muxsel(const struct radeon_info *info,
 }
 
 static uint32_t
-ac_spm_init_grbm_gfx_index(const struct ac_pc_block *block,
+ac_spm_init_grbm_gfx_index(const struct radeon_info *info,
+                           const struct ac_pc_block *block,
                            const struct ac_spm_instance_mapping *mapping)
 {
-   uint32_t instance = mapping->instance_index;
+   uint32_t instance = ac_pc_get_instance_index(info, block, mapping->instance_index);
    uint32_t grbm_gfx_index = 0;
 
    grbm_gfx_index |= S_030800_SE_INDEX(mapping->se_index) |
@@ -401,35 +420,14 @@ ac_spm_init_grbm_gfx_index(const struct ac_pc_block *block,
       UNREACHABLE("Invalid perf block distribution mode.");
    }
 
-   if (block->b->b->gpu_block == SQ_WGP) {
-      union {
-         struct {
-            uint32_t block_index : 2; /* Block index withing WGP */
-            uint32_t wgp_index : 3;
-            uint32_t is_below_spi : 1; /* 0: lower WGP numbers, 1: higher WGP numbers */
-            uint32_t reserved : 26;
-         };
-
-         uint32_t value;
-      } instance_index = {0};
-
-      const uint32_t num_wgp_above_spi = 4;
-      const bool is_below_spi = mapping->instance_index >= num_wgp_above_spi;
-
-      instance_index.wgp_index =
-         is_below_spi ? (mapping->instance_index - num_wgp_above_spi) : mapping->instance_index;
-      instance_index.is_below_spi = is_below_spi;
-
-      instance = instance_index.value;
-   }
-
    grbm_gfx_index |= S_030800_INSTANCE_INDEX(instance);
 
    return grbm_gfx_index;
 }
 
 static bool
-ac_spm_map_counter(struct ac_spm *spm, struct ac_spm_block_select *block_sel,
+ac_spm_map_counter(const struct radeon_info *info, struct ac_spm *spm,
+                   struct ac_spm_block_select *block_sel,
                    struct ac_spm_counter_info *counter,
                    const struct ac_spm_instance_mapping *mapping,
                    uint32_t *spm_wire)
@@ -439,7 +437,7 @@ ac_spm_map_counter(struct ac_spm *spm, struct ac_spm_block_select *block_sel,
    if (block_sel->b->b->b->gpu_block == SQ_WGP) {
       if (!spm->sq_wgp[instance].grbm_gfx_index) {
          spm->sq_wgp[instance].grbm_gfx_index =
-            ac_spm_init_grbm_gfx_index(block_sel->b, mapping);
+            ac_spm_init_grbm_gfx_index(info, block_sel->b, mapping);
       }
 
       for (unsigned i = 0; i < ARRAY_SIZE(spm->sq_wgp[instance].counters); i++) {
@@ -493,12 +491,19 @@ ac_spm_map_counter(struct ac_spm *spm, struct ac_spm_block_select *block_sel,
 
       if (!block_instance->grbm_gfx_index) {
          block_instance->grbm_gfx_index =
-            ac_spm_init_grbm_gfx_index(block_sel->b, mapping);
+            ac_spm_init_grbm_gfx_index(info, block_sel->b, mapping);
       }
+
+      const struct ac_pc_block_base *base = block_sel->b->b->b;
 
       for (unsigned i = 0; i < block_instance->num_counters; i++) {
          struct ac_spm_counter_select *cntr_sel = &block_instance->counters[i];
+         const int wires_per_module = base->num_spm_wires / base->num_spm_modules;
          int index = ffs(~cntr_sel->active) - 1;
+
+         /* Each wire carries two 16-bit counters. */
+         if (index >= 2 * wires_per_module)
+            continue;
 
          switch (index) {
          case 0: /* use S_037004_PERF_SEL */
@@ -529,8 +534,7 @@ ac_spm_map_counter(struct ac_spm *spm, struct ac_spm_block_select *block_sel,
          /* Determine if the counter is even or odd. */
          counter->is_even = !(index % 2);
 
-         /* Determine the SPM wire (one wire holds two 16-bit counters). */
-         *spm_wire = !!(index >= 2);
+         *spm_wire = i * wires_per_module + index / 2;
 
          return true;
       }
@@ -600,7 +604,7 @@ ac_spm_add_counter(const struct radeon_info *info,
    }
 
    /* Map the counter to the select block. */
-   if (!ac_spm_map_counter(spm, block_sel, counter, &instance_mapping, &spm_wire)) {
+   if (!ac_spm_map_counter(info, spm, block_sel, counter, &instance_mapping, &spm_wire)) {
       fprintf(stderr, "ac/spm: No free slots available!\n");
       return false;
    }
@@ -806,18 +810,23 @@ bool ac_init_spm(const struct radeon_info *info,
          DIV_ROUND_UP(num_odd_counters, AC_SPM_NUM_COUNTER_PER_MUXSEL);
       unsigned num_lines = (even_lines > odd_lines) ? (2 * even_lines - 1) : (2 * odd_lines);
 
-      spm->muxsel_lines[s] = CALLOC(num_lines, sizeof(*spm->muxsel_lines[s]));
-      if (!spm->muxsel_lines[s])
-         return false;
       spm->num_muxsel_lines[s] = num_lines;
    }
 
-   /* Compute the maximum number of muxsel lines among all SEs. On GFX11,
-    * there is only one SE segment size value and the highest value is used.
-    */
+   /* Compute the maximum number of muxsel lines among all SEs. */
    for (unsigned s = 0; s < AC_SPM_SEGMENT_TYPE_GLOBAL; s++) {
       spm->max_se_muxsel_lines =
          MAX2(spm->num_muxsel_lines[s], spm->max_se_muxsel_lines);
+   }
+
+   for (unsigned s = 0; s < AC_SPM_SEGMENT_TYPE_COUNT; s++) {
+      /* On GFX11+ the RLC writes max_se_muxsel_lines lines for every SE. */
+      if (info->gfx_level >= GFX11 && s < info->num_se)
+         spm->num_muxsel_lines[s] = spm->max_se_muxsel_lines;
+
+      spm->muxsel_lines[s] = CALLOC(spm->num_muxsel_lines[s], sizeof(*spm->muxsel_lines[s]));
+      if (!spm->muxsel_lines[s])
+         return false;
    }
 
    /* RLC uses the following order: Global, SE0, SE1, SE2, SE3, SE4, SE5. */
@@ -1982,19 +1991,29 @@ ac_emit_spm_counters(struct ac_cmdbuf *cs, enum amd_gfx_level gfx_level,
          if (!num_counters)
             continue;
 
-         ac_cmdbuf_begin(cs);
-         ac_cmdbuf_set_ucfg_reg(R_030800_GRBM_GFX_INDEX, spm->sq_wgp[instance].grbm_gfx_index);
+         /* The SQ_WGP instance index of a WGP leaves the low two bits clear.
+          * Each of the four values of those bits selects the SPM counters
+          * of a quarter of the WGP, presumably one SIMD: writing the
+          * selects only with the bits clear makes SPM count a quarter of
+          * the events the perf counters count. This was measured on
+          * GFX11.5; GFX12 is assumed to match.
+          */
+         for (uint32_t quarter = 0; quarter < 4; quarter++) {
+            ac_cmdbuf_begin(cs);
+            ac_cmdbuf_set_ucfg_reg(R_030800_GRBM_GFX_INDEX,
+                                   spm->sq_wgp[instance].grbm_gfx_index | S_030800_INSTANCE_INDEX(quarter));
 
-         for (uint32_t b = 0; b < num_counters; b++) {
-            const struct ac_spm_counter_select *cntr_sel = &spm->sq_wgp[instance].counters[b];
-            uint32_t reg_base = R_036700_SQ_PERFCOUNTER0_SELECT;
+            for (uint32_t b = 0; b < num_counters; b++) {
+               const struct ac_spm_counter_select *cntr_sel = &spm->sq_wgp[instance].counters[b];
+               uint32_t reg_base = R_036700_SQ_PERFCOUNTER0_SELECT;
 
-            ac_cmdbuf_set_ucfg_perfctr_reg_seq(gfx_level, ip_type,
-                                               reg_base + b * 4, 1);
-            ac_cmdbuf_emit(cntr_sel->sel0);
+               ac_cmdbuf_set_ucfg_perfctr_reg_seq(gfx_level, ip_type,
+                                                  reg_base + b * 4, 1);
+               ac_cmdbuf_emit(cntr_sel->sel0);
+            }
+
+            ac_cmdbuf_end();
          }
-
-         ac_cmdbuf_end();
       }
    }
 

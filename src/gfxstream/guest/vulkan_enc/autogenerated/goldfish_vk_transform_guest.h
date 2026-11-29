@@ -50,7 +50,9 @@ class ResourceTracker;
 
 #define LIST_NON_TRIVIAL_TRANSFORMED_TYPES(f) \
     f(VkExternalMemoryProperties)             \
-    f(VkImageCreateInfo)
+    f(VkImageCreateInfo)                      \
+    f(VkMemoryToImageCopy)                    \
+    f(VkImageToMemoryCopy)
 
 #define LIST_TRANSFORMED_TYPES(f)     \
     LIST_TRIVIAL_TRANSFORMED_TYPES(f) \
@@ -2961,6 +2963,14 @@ DEFINE_ALIAS_FUNCTION(transform_fromhost_VkPhysicalDeviceShaderIntegerDotProduct
                       transform_fromhost_VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR)
 
 #endif
+#ifdef VK_KHR_pipeline_library
+void transform_tohost_VkPipelineLibraryCreateInfoKHR(ResourceTracker* resourceTracker,
+                                                     VkPipelineLibraryCreateInfoKHR* toTransform);
+
+void transform_fromhost_VkPipelineLibraryCreateInfoKHR(ResourceTracker* resourceTracker,
+                                                       VkPipelineLibraryCreateInfoKHR* toTransform);
+
+#endif
 #ifdef VK_KHR_synchronization2
 DEFINE_ALIAS_FUNCTION(transform_tohost_VkMemoryBarrier2, transform_tohost_VkMemoryBarrier2KHR)
 
@@ -4131,6 +4141,12 @@ void transform_tohost_VkGuestCapabilitiesGOOGLE(ResourceTracker* resourceTracker
 
 void transform_fromhost_VkGuestCapabilitiesGOOGLE(ResourceTracker* resourceTracker,
                                                   VkGuestCapabilitiesGOOGLE* toTransform);
+
+void transform_tohost_VkHostPointerResolveGOOGLE(ResourceTracker* resourceTracker,
+                                                 VkHostPointerResolveGOOGLE* toTransform);
+
+void transform_fromhost_VkHostPointerResolveGOOGLE(ResourceTracker* resourceTracker,
+                                                   VkHostPointerResolveGOOGLE* toTransform);
 
 void transform_tohost_VkDebugMetadataGOOGLE(ResourceTracker* resourceTracker,
                                             VkDebugMetadataGOOGLE* toTransform);

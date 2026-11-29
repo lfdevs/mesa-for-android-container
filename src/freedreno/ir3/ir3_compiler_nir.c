@@ -534,10 +534,10 @@ emit_alu_dot_4x8_as_dp2acc(struct ir3_context *ctx, nir_alu_instr *alu,
 }
 
 static bool
-all_sat_compatible(struct ir3_instruction *instrs[], unsigned n)
+all_sat_is_fsat(struct ir3_instruction *instrs[], unsigned n)
 {
    for (unsigned i = 0; i < n; i++) {
-      if (!is_sat_compatible(instrs[i]->opc))
+      if (!sat_is_fsat(instrs[i]->opc))
          return false;
    }
 
@@ -709,7 +709,7 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
        * src instruction and create a mov.  This is easier for cp
        * to eliminate.
        */
-      if (all_sat_compatible(src[0].rpts, dst_sz) &&
+      if (all_sat_is_fsat(src[0].rpts, dst_sz) &&
           is_unique_use(&alu->src[0].src)) {
          set_instr_flags(src[0].rpts, dst_sz, IR3_INSTR_SAT);
          dst = ir3_MOV_rpt(b, dst_sz, src[0], dst_type);
@@ -1267,27 +1267,24 @@ emit_intrinsic_load_ubo(struct ir3_context *ctx, nir_intrinsic_instr *intr,
                         struct ir3_instruction **dst)
 {
    struct ir3_builder *b = &ctx->build;
-   struct ir3_instruction *base_lo, *base_hi, *addr, *src0, *src1;
+   struct ir3_instruction *base, *addr, *src0, *src1;
    const struct ir3_const_state *const_state = ir3_const_state(ctx->so);
    unsigned ubo = ir3_const_reg(const_state, IR3_CONST_ALLOC_UBO_PTRS, 0);
-   const unsigned ptrsz = ir3_pointer_size(ctx->compiler);
+   assert(ir3_pointer_size(ctx->compiler) == 1);
 
    int off = 0;
 
    /* First src is ubo index, which could either be an immed or not: */
    src0 = ir3_get_src(ctx, &intr->src[0])[0];
-   if (is_same_type_mov(src0) && (src0->srcs[0]->flags & IR3_REG_IMMED)) {
-      base_lo = create_uniform(b, ubo + (src0->srcs[0]->iim_val * ptrsz));
-      base_hi = create_uniform(b, ubo + (src0->srcs[0]->iim_val * ptrsz) + 1);
+   if (is_same_type_mov(src0, false) &&
+       (src0->srcs[0]->flags & IR3_REG_IMMED)) {
+      base = create_uniform(b, ubo + (src0->srcs[0]->iim_val));
    } else {
-      base_lo = create_uniform_indirect(b, ubo, TYPE_U32,
-                                        ir3_get_addr0(ctx, src0, ptrsz));
-      base_hi = create_uniform_indirect(b, ubo + 1, TYPE_U32,
-                                        ir3_get_addr0(ctx, src0, ptrsz));
+      base = create_uniform_indirect(b, ubo, TYPE_U32,
+                                        ir3_get_addr0(ctx, src0, 1));
    }
 
-   /* note: on 32bit gpu's base_hi is ignored and DCE'd */
-   addr = base_lo;
+   addr = base;
 
    if (nir_src_is_const(intr->src[1])) {
       off += nir_src_as_uint(intr->src[1]);
@@ -1309,20 +1306,6 @@ emit_intrinsic_load_ubo(struct ir3_context *ctx, nir_intrinsic_instr *intr,
       off -= off2;
    }
 
-   if (ptrsz == 2) {
-      struct ir3_instruction *carry;
-
-      /* handle 32b rollover, ie:
-       *   if (addr < base_lo)
-       *      base_hi++
-       */
-      carry = ir3_CMPS_U(b, addr, 0, base_lo, 0);
-      carry->cat2.condition = IR3_COND_LT;
-      base_hi = ir3_ADD_S(b, base_hi, 0, carry, 0);
-
-      addr = ir3_collect(b, addr, base_hi);
-   }
-
    for (int i = 0; i < intr->num_components; i++) {
       struct ir3_instruction *load =
          ir3_LDG(b, addr, 0, create_immed(b, off + i * 4), 0,
@@ -1341,7 +1324,7 @@ emit_intrinsic_ssbo_size(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    struct ir3_instruction *ibo = ir3_ssbo_to_ibo(ctx, intr->src[0]);
    struct ir3_instruction *resinfo = ir3_RESINFO(b, ibo, 0);
    resinfo->cat6.iim_val = 1;
-   resinfo->cat6.d = ctx->compiler->gen >= 6 ? 1 : 2;
+   resinfo->cat6.d = ctx->compiler->gen >= 6 ? 1 : 4;
    resinfo->cat6.type = TYPE_U32;
    resinfo->cat6.typed = false;
    /* resinfo has no writemask and always writes out 3 components */
@@ -1349,14 +1332,7 @@ emit_intrinsic_ssbo_size(struct ir3_context *ctx, nir_intrinsic_instr *intr,
    ir3_handle_bindless_cat6(resinfo, intr->src[0]);
    ir3_handle_nonuniform(resinfo, intr);
 
-   if (ctx->compiler->gen >= 6) {
-      ir3_split_dest(b, dst, resinfo, 0, 1);
-   } else {
-      /* On a5xx, resinfo returns the low 16 bits of ssbo size in .x and the high 16 bits in .y */
-      struct ir3_instruction *resinfo_dst[2];
-      ir3_split_dest(b, resinfo_dst, resinfo, 0, 2);
-      *dst = ir3_ADD_U(b, ir3_SHL_B(b, resinfo_dst[1], 0, create_immed(b, 16), 0), 0, resinfo_dst[0], 0);
-   }
+   ir3_split_dest(b, dst, resinfo, 0, 1);
 }
 
 /* src[] = { offset }. const_index[] = { base } */
@@ -1786,49 +1762,6 @@ emit_intrinsic_load_image(struct ir3_context *ctx, nir_intrinsic_instr *intr,
                      ir3_create_collect(b, coords, ncoords), NULL);
       rck->flags |= IR3_INSTR_RCK;
       dst[4] = rck;
-   }
-}
-
-/* A4xx version of image_size, see ir3_a6xx.c for newer resinfo version. */
-void
-emit_intrinsic_image_size_tex(struct ir3_context *ctx,
-                              nir_intrinsic_instr *intr,
-                              struct ir3_instruction **dst)
-{
-   struct ir3_builder *b = &ctx->build;
-   struct tex_src_info info = get_image_ssbo_samp_tex_src(ctx, &intr->src[0], true);
-   struct ir3_instruction *sam, *lod;
-   unsigned flags, ncoords = ir3_get_image_coords(intr, &flags);
-   type_t dst_type = intr->def.bit_size == 16 ? TYPE_U16 : TYPE_U32;
-
-   info.flags |= flags;
-   assert(nir_src_as_uint(intr->src[1]) == 0);
-   lod = create_immed(b, 0);
-   sam = emit_sam(ctx, OPC_GETSIZE, info, dst_type, 0b1111, lod, NULL);
-
-   /* Array size actually ends up in .w rather than .z. This doesn't
-    * matter for miplevel 0, but for higher mips the value in z is
-    * minified whereas w stays. Also, the value in TEX_CONST_3_DEPTH is
-    * returned, which means that we have to add 1 to it for arrays for
-    * a3xx.
-    *
-    * Note use a temporary dst and then copy, since the size of the dst
-    * array that is passed in is based on nir's understanding of the
-    * result size, not the hardware's
-    */
-   struct ir3_instruction *tmp[4];
-
-   ir3_split_dest(b, tmp, sam, 0, 4);
-
-   for (unsigned i = 0; i < ncoords; i++)
-      dst[i] = tmp[i];
-
-   if (flags & IR3_INSTR_A) {
-      if (ctx->compiler->levels_add_one) {
-         dst[ncoords - 1] = ir3_ADD_U(b, tmp[3], 0, create_immed(b, 1), 0);
-      } else {
-         dst[ncoords - 1] = ir3_MOV(b, tmp[3], TYPE_U32);
-      }
    }
 }
 
@@ -2590,6 +2523,27 @@ shfl_mode(nir_intrinsic_instr *intr)
    }
 }
 
+/* shfl and movs leave their dst unchanged when the source invocation is
+ * inactive, same with read_cond.macro when no invocation passes the condition.
+ * The result can be whatever the register held before. For booleans that
+ * breaks the 0/1 invariant, which has to be restored.
+ */
+static struct ir3_instruction *
+renormalize_bool_read(struct ir3_context *ctx, struct ir3_instruction *val)
+{
+   /* With QCTDD06363318_movs_half, val may be a mov with a 32-bit dst,
+    * narrow it back to 16b.
+    */
+   ir3_set_dst_type(val, true);
+   ir3_fixup_src_type(val);
+
+   return ir3_AND_B(
+      &ctx->build, val, 0,
+      create_immed_typed_shared(&ctx->build, 1, TYPE_U16,
+                                ctx->compiler->info->props.has_scalar_alu),
+      0);
+}
+
 static struct ir3_instruction *
 emit_shfl(struct ir3_context *ctx, nir_intrinsic_instr *intr)
 {
@@ -2601,6 +2555,9 @@ emit_shfl(struct ir3_context *ctx, nir_intrinsic_instr *intr)
    struct ir3_instruction *shfl = ir3_SHFL(&ctx->build, val, 0, idx, 0);
    shfl->cat6.shfl_mode = shfl_mode(intr);
    shfl->cat6.type = is_half(val) ? TYPE_U16 : TYPE_U32;
+
+   if (intr->def.bit_size == 1)
+      return renormalize_bool_read(ctx, shfl);
 
    return shfl;
 }
@@ -3311,6 +3268,8 @@ emit_intrinsic(struct ir3_context *ctx, nir_intrinsic_instr *intr)
       dst[0]->dsts[0]->flags |= IR3_REG_SHARED;
       dst[0]->srcs[0]->flags |= IR3_REG_PREDICATE;
       dst[0] = apply_mov_half_shared_quirk(ctx, src, dst[0]);
+      if (intr->def.bit_size == 1)
+         dst[0] = renormalize_bool_read(ctx, dst[0]);
       break;
    }
 
@@ -3327,6 +3286,8 @@ emit_intrinsic(struct ir3_context *ctx, nir_intrinsic_instr *intr)
          dst[i] = ir3_MOVS(b, srcs[i], invocation,
                            type_uint_size(intr->def.bit_size));
          dst[i] = apply_mov_half_shared_quirk(ctx, srcs[i], dst[i]);
+         if (intr->def.bit_size == 1)
+            dst[i] = renormalize_bool_read(ctx, dst[i]);
       }
 
       create_rpt = true;
@@ -3960,11 +3921,11 @@ emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
          src0[nsrc0++] = create_immed_typed(b, fui(0.0), coord_pad_type);
    }
 
-   /* NOTE a3xx (and possibly a4xx?) might be different, using isaml
+   /* NOTE a3xx (and possibly a4xx?) might be different, using isam
     * with scaled x coord according to requested sample:
     */
    if (opc == OPC_ISAMM) {
-      if (ctx->compiler->txf_ms_with_isaml) {
+      if (ctx->compiler->txf_ms_with_isam) {
          /* the samples are laid out in x dimension as
           *     0 1 2 3
           * x_ms = (x << ms) + sample_index;
@@ -3975,7 +3936,10 @@ emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
          src0[0] = ir3_SHL_B(b, src0[0], 0, ms, 0);
          src0[0] = ir3_ADD_U(b, src0[0], 0, sample_index, 0);
 
-         opc = OPC_ISAML;
+         /* Multisample textures have no mipmaps, so use implicit LOD 0
+          * instead of ISAML, which requires a second source for the LOD.
+          */
+         opc = OPC_ISAM;
       } else {
          src0[nsrc0++] = sample_index;
       }
@@ -4026,7 +3990,6 @@ emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
    if (tex->op == nir_texop_txf_ms_fb) {
       compile_assert(ctx, ctx->so->type == MESA_SHADER_FRAGMENT);
 
-      ctx->so->fb_read = true;
       if (ctx->compiler->options.bindless_fb_read_descriptor >= 0) {
          ctx->so->bindless_tex = true;
          info.flags = IR3_INSTR_B;
@@ -4054,17 +4017,27 @@ emit_tex(struct ir3_context *ctx, nir_tex_instr *tex)
          if (tex->texture_non_uniform) {
             info.flags |= IR3_INSTR_NONUNIF;
          }
+         ctx->so->num_samp++;
       } else {
-         /* Otherwise append a sampler to be patched into the texture
-          * state:
+         /* Otherwise append a sampler per render target to be patched into
+          * the texture state:
           */
-         info.samp_tex =
-            ir3_collect(b, create_immed_typed(b, ctx->so->num_samp, TYPE_U16),
-                        create_immed_typed(b, ctx->so->num_samp, TYPE_U16));
+         int base_index =
+            nir_tex_instr_src_index(tex, nir_tex_src_texture_handle);
+         compile_assert(ctx, nir_src_is_const(tex->src[base_index].src));
+
+         if (!ctx->so->fb_read)
+            ctx->so->fb_read_base = ctx->so->num_samp;
+
+         unsigned slot = ctx->so->fb_read_base +
+                         nir_src_as_uint(tex->src[base_index].src);
+         info.samp_tex = ir3_collect(b, create_immed_typed(b, slot, TYPE_U16),
+                                     create_immed_typed(b, slot, TYPE_U16));
          info.flags = IR3_INSTR_S2EN;
+         ctx->so->num_samp = MAX2(ctx->so->num_samp, (int)slot + 1);
       }
 
-      ctx->so->num_samp++;
+      ctx->so->fb_read = true;
    } else {
       info = get_tex_samp_tex_src(ctx, tex);
    }

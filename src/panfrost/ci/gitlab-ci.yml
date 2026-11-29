@@ -102,6 +102,7 @@ panfrost-g52-vk:arm64:
     PAN_I_WANT_A_BROKEN_VULKAN_DRIVER: 1
     PANVK_DEBUG: "sync"
     DEQP_SUITE: panfrost-g52-vk
+    DEQP_FRACTION: 2
     HWCI_START_WESTON: 1
 
 panfrost-g52-piglit:arm64:
@@ -168,6 +169,19 @@ panfrost-g610-gl:arm64:
     DEQP_SUITE: panfrost-g610
     LAVA_TAGS: 4gb
 
+panfrost-g610-gl-old:arm64:
+  extends:
+    - .lava-arm64-test-gl
+    - .panfrost-panthor-gl-rules
+    - .panfrost-test
+    - .lava-rk3588-rock-5b:arm64
+  variables:
+    DRIVER_NAME: panfrost
+    DEQP_SUITE: panfrost-g610
+    LAVA_TAGS: 4gb
+    PAN_USE_KRAID: "0"
+    DEQP_FRACTION: 2
+
 panfrost-g610-piglit:arm64:
   parallel: 2
   extends:
@@ -222,11 +236,11 @@ panfrost-g610-vk:arm64:
 
 panfrost-g610-traces:arm64:
   extends:
-    - .lava-arm64-test-vk
+    - .lava-arm64-test-gl
     - .panfrost-test
     - .lava-rk3588-rock-5b:arm64
     - .panfrost-traces
-    - .panfrost-panthor-gl-vk-rules
+    - .panfrost-panthor-gl-rules
   variables:
     LAVA_TAGS: 4gb
 
@@ -250,7 +264,7 @@ panfrost-g610-vk-asan:arm64:
     RUNNER_TAG: mesa-ci-x86-64-lava-rk3588-rock-5b-serial
 
 panfrost-g925-vk:arm64:
-  parallel: 2
+  parallel: 3
   extends:
     - .lava-arm64-test-vk
     - .panfrost-test
@@ -266,6 +280,7 @@ panfrost-g925-vk:arm64:
     DEQP_FRACTION: 2
 
 panfrost-g925-vk-full:arm64:
+  parallel: 2
   extends:
     - panfrost-g925-vk:arm64
     - .panfrost-vk-manual-panthor-rules
@@ -285,36 +300,12 @@ panfrost-g925-angle:arm64:
     # Disable max-fails feature in deqp-runner since it seems to be broken in this specific job
     DEQP_RUNNER_MAX_FAILS: null
 
-panfrost-g925-vk-kraid:arm64:
-  extends:
-    - .lava-arm64-test-vk
-    - .panfrost-test
-    - .lava-mt8196-rauru-navi-sku0:arm64
-    - .panfrost-vk-panthor-rules
-  variables:
-    DRIVER_NAME: panvk
-    MESA_VK_IGNORE_CONFORMANCE_WARNING: 1
-    PANVK_DEBUG: "sync,cs"
-    DEQP_SUITE: panvk-kraid
-    HWCI_START_WESTON: 1
-    FDO_CI_CONCURRENT: 8  # We get OOMkills if we go too wide since VKCTS 1.4.5.3
-    DEQP_FRACTION: 4
-    # Disable max-fails feature in deqp-runner since it seems to be broken in this specific job
-    DEQP_RUNNER_MAX_FAILS: null
-
-panfrost-g925-vk-kraid-full:arm64:
-  extends:
-    - panfrost-g925-vk-kraid:arm64
-    - .panfrost-vk-manual-panthor-rules
-  variables:
-    DEQP_FRACTION: 1
-
 panfrost-g925-traces:arm64:
   extends:
-    - .lava-arm64-test-vk
+    - .lava-arm64-test-gl
     - .panfrost-test
     - .lava-mt8196-rauru-navi-sku0:arm64
     - .panfrost-traces
-    - .panfrost-panthor-gl-vk-manual-rules
+    - .panfrost-panthor-gl-manual-rules
   variables:
     MESA_VK_IGNORE_CONFORMANCE_WARNING: 1

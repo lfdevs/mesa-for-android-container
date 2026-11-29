@@ -18,11 +18,14 @@
 
 static uint32_t
 nvk_get_buffer_alignment(const struct nvk_physical_device *pdev,
-                         VkBufferUsageFlags2KHR usage_flags,
-                         VkBufferCreateFlags create_flags)
+                         const VkBufferCreateInfo *info)
 {
    const struct nvk_instance *instance = nvk_physical_device_instance(pdev);
-   uint32_t alignment = 16;
+   const VkBufferUsageFlags2KHR usage_flags = vk_buffer_usage_flags(info);
+   const VkBufferCreateFlags create_flags = info->flags;
+
+   uint32_t alignment = vk_buffer_alignment(info);
+   alignment = MAX2(alignment, 16);
 
    if (usage_flags & VK_BUFFER_USAGE_2_UNIFORM_BUFFER_BIT_KHR)
       alignment = MAX2(alignment, nvk_min_cbuf_alignment(&pdev->info));
@@ -121,10 +124,9 @@ nvk_CreateBuffer(VkDevice device,
    if (buffer->vk.size > 0 &&
        (buffer->vk.create_flags & (VK_BUFFER_CREATE_SPARSE_BINDING_BIT |
                                    NVK_BUFFER_CREATE_CAPTURE_REPLAY_BITS))) {
-      const uint32_t alignment =
-         nvk_get_buffer_alignment(nvk_device_physical(dev),
-                                  buffer->vk.usage,
-                                  buffer->vk.create_flags);
+      uint32_t alignment =
+         nvk_get_buffer_alignment(nvk_device_physical(dev), pCreateInfo);
+
       assert(alignment >= 4096);
       const uint64_t va_size_B = align64(buffer->vk.size, alignment);
 
@@ -185,9 +187,7 @@ nvk_GetDeviceBufferMemoryRequirements(
    const struct nvk_physical_device *pdev = nvk_device_physical(dev);
 
    const uint32_t alignment =
-      nvk_get_buffer_alignment(nvk_device_physical(dev),
-                               pInfo->pCreateInfo->usage,
-                               pInfo->pCreateInfo->flags);
+      nvk_get_buffer_alignment(nvk_device_physical(dev), pInfo->pCreateInfo);
 
    pMemoryRequirements->memoryRequirements = (VkMemoryRequirements) {
       .size = align64(pInfo->pCreateInfo->size, alignment),

@@ -664,6 +664,10 @@ impl DeviceBase {
         add_spirv(c"SPV_KHR_integer_dot_product");
         add_spirv(c"SPV_KHR_no_integer_wrap_decoration");
 
+        if Platform::dbg().untyped_pointers {
+            add_spirv(c"SPV_KHR_untyped_pointers");
+        }
+
         add_cap(SpvCapability::SpvCapabilityAddresses);
         add_cap(SpvCapability::SpvCapabilityBitInstructions);
         add_cap(SpvCapability::SpvCapabilityDotProduct);
@@ -818,6 +822,11 @@ impl DeviceBase {
             }
         }
 
+        if self.memory_sharing_supported() {
+            add_ext(1, 1, 0, "cl_arm_import_memory");
+            add_ext(1, 1, 0, "cl_arm_import_memory_dma_buf");
+        }
+
         if self.svm_supported() {
             add_ext(1, 0, 0, "cl_arm_shared_virtual_memory");
         }
@@ -832,6 +841,13 @@ impl DeviceBase {
                 add_ext(1, 0, 1, "cl_khr_external_semaphore_sync_fd");
             }
             add_ext(1, 0, 1, "cl_khr_semaphore");
+            // Technically we could support this without semaphores, but all the testing requires
+            // them so to be safe we just require both.
+            if self.memory_sharing_supported() {
+                add_ext(1, 0, 1, "cl_khr_external_memory");
+                add_ext(1, 0, 0, "cl_khr_external_memory_dma_buf");
+                add_ext(1, 0, 0, "cl_khr_external_memory_opaque_fd");
+            }
         }
 
         if self.has_atomic_float() {
@@ -960,13 +976,20 @@ impl DeviceBase {
         Platform::features().intel && self.subgroups_supported()
     }
 
-    pub fn is_gl_sharing_supported(&self) -> bool {
-        self.screen.caps().cl_gl_sharing
-            && self.screen.caps().dmabuf != 0
+    fn can_import_memory(&self) -> bool {
+        self.screen.caps().dmabuf != 0
             && !self.is_device_software()
             && self.screen.is_res_handle_supported()
-            && self.screen.device_uuid().is_some()
+    }
+
+    pub fn memory_sharing_supported(&self) -> bool {
+        self.can_import_memory()
+            && self.screen.caps().cl_gl_sharing
             && self.caps.has_create_fence_fd
+    }
+
+    pub fn is_gl_sharing_supported(&self) -> bool {
+        self.memory_sharing_supported() && self.screen.device_uuid().is_some()
     }
 
     pub fn is_device_software(&self) -> bool {

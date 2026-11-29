@@ -1390,6 +1390,7 @@ tu_knl_drm_msm_load(struct tu_instance *instance,
       goto fail;
    }
    device->gmem_size = val;
+   fd_dev_check_gmem_size(&device->dev_id, device->gmem_size);
    device->gmem_size = debug_get_num_option("TU_GMEM", device->gmem_size);
 
    if (tu_drm_get_param(fd, MSM_PARAM_GMEM_BASE, &val)) {
@@ -1403,6 +1404,7 @@ tu_knl_drm_msm_load(struct tu_instance *instance,
    device->has_lazy_bos = device->has_set_iova;
    device->has_raytracing = tu_drm_get_param_or(fd, MSM_PARAM_RAYTRACING, &val, false);
    device->has_sparse_prr = tu_drm_get_param_or(fd, MSM_PARAM_HAS_PRR, &val, false);
+   device->has_gpu_timestamp = true;
 
    device->has_preemption = msm_common_has_preemption(device->local_fd, device->submitqueue_priority_count / 2);
 
@@ -1438,7 +1440,6 @@ tu_knl_drm_msm_load(struct tu_instance *instance,
    device->sync_types[2] = NULL;
 
    device->heap.size = tu_get_system_heap_size(device);
-   device->heap.used = 0u;
    device->heap.flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 
    instance->knl = &msm_knl_funcs;

@@ -27,7 +27,8 @@
 static bool
 lookup_blorp_shader(struct blorp_batch *batch,
                     const void *key, uint32_t key_size,
-                    uint64_t *kernel_out, void *prog_data_out)
+                    uint64_t *kernel_out, void *prog_data_out,
+                    const struct intel_shader_info **info_out)
 {
    struct blorp_context *blorp = batch->blorp;
    struct anv_device *device = blorp->driver_ctx;
@@ -44,7 +45,9 @@ lookup_blorp_shader(struct blorp_batch *batch,
    anv_shader_internal_unref(device, bin);
 
    *kernel_out = anv_shader_get_pointer(device, &bin->kernel);
-   *(const struct brw_stage_prog_data **)prog_data_out = bin->prog_data;
+   *(const void **)prog_data_out = NULL;
+   if (info_out)
+      *info_out = &bin->bin->info;
 
    return true;
 }
@@ -52,10 +55,12 @@ lookup_blorp_shader(struct blorp_batch *batch,
 static bool
 upload_blorp_shader(struct blorp_batch *batch, uint32_t stage,
                     const void *key, uint32_t key_size,
-                    const void *kernel, uint32_t kernel_size,
-                    const void *prog_data,
-                    uint32_t prog_data_size,
-                    uint64_t *kernel_out, void *prog_data_out)
+                    UNUSED const void *kernel, UNUSED uint32_t kernel_size,
+                    UNUSED const void *prog_data,
+                    UNUSED uint32_t prog_data_size,
+                    const intel_shader_bin *src_bin,
+                    uint64_t *kernel_out, void *prog_data_out,
+                    const struct intel_shader_info **info_out)
 {
    struct blorp_context *blorp = batch->blorp;
    struct anv_device *device = blorp->driver_ctx;
@@ -66,10 +71,7 @@ upload_blorp_shader(struct blorp_batch *batch, uint32_t stage,
       .stage               = stage,
       .key_data            = key,
       .key_size            = key_size,
-      .kernel_data         = kernel,
-      .kernel_size         = kernel_size,
-      .prog_data           = prog_data,
-      .prog_data_size      = prog_data_size,
+      .bin                 = src_bin,
       .bind_map            = &empty_bind_map,
       .push_desc_info      = &empty_push_desc_info,
    };
@@ -86,7 +88,9 @@ upload_blorp_shader(struct blorp_batch *batch, uint32_t stage,
    anv_shader_internal_unref(device, bin);
 
    *kernel_out = anv_shader_get_pointer(device, &bin->kernel);
-   *(const struct brw_stage_prog_data **)prog_data_out = bin->prog_data;
+   *(const void **)prog_data_out = NULL;
+   if (info_out)
+      *info_out = &bin->bin->info;
 
    return true;
 }
@@ -500,11 +504,11 @@ copy_image(struct anv_cmd_buffer *cmd_buffer,
                                            dst_base_layer, layer_count);
 
          for (unsigned i = 0; i < layer_count; i++) {
-            blorp_copy(batch, &src_surf, src_level, src_base_layer + i,
-                       &dst_surf, dst_level, dst_base_layer + i,
-                       srcOffset.x, srcOffset.y,
-                       dstOffset.x, dstOffset.y,
-                       extent.width, extent.height);
+            blorp_blit_copy(batch, &src_surf, src_level, src_base_layer + i,
+                            &dst_surf, dst_level, dst_base_layer + i,
+                            srcOffset.x, srcOffset.y,
+                            dstOffset.x, dstOffset.y,
+                            extent.width, extent.height);
          }
       }
    } else {
@@ -533,11 +537,11 @@ copy_image(struct anv_cmd_buffer *cmd_buffer,
                                         dst_base_layer, layer_count);
 
       for (unsigned i = 0; i < layer_count; i++) {
-         blorp_copy(batch, &src_surf, src_level, src_base_layer + i,
-                    &dst_surf, dst_level, dst_base_layer + i,
-                    srcOffset.x, srcOffset.y,
-                    dstOffset.x, dstOffset.y,
-                    extent.width, extent.height);
+         blorp_blit_copy(batch, &src_surf, src_level, src_base_layer + i,
+                         &dst_surf, dst_level, dst_base_layer + i,
+                         srcOffset.x, srcOffset.y,
+                         dstOffset.x, dstOffset.y,
+                         extent.width, extent.height);
       }
    }
 
@@ -885,10 +889,11 @@ copy_buffer_to_image(struct anv_cmd_buffer *cmd_buffer,
    }
 
    for (unsigned z = 0; z < extent.depth; z++) {
-      blorp_copy(batch, &src->surf, src->level, src->offset.z,
-                 &dst->surf, dst->level, dst->offset.z,
-                 src->offset.x, src->offset.y, dst->offset.x, dst->offset.y,
-                 extent.width, extent.height);
+      blorp_blit_copy(batch, &src->surf, src->level, src->offset.z,
+                      &dst->surf, dst->level, dst->offset.z,
+                      src->offset.x, src->offset.y,
+                      dst->offset.x, dst->offset.y,
+                      extent.width, extent.height);
 
       image.offset.z++;
       memory.surf.addr.offset += mem_layout->image_stride_B;
@@ -1224,6 +1229,24 @@ void anv_CmdBlitImage2(
 /* This is maximum possible width/height our HW can handle */
 #define MAX_SURFACE_DIM (1ull << 14)
 
+static bool
+blorp_copy_must_use_blit(const struct anv_device *device,
+                         const struct anv_address src_addr,
+                         const struct anv_address dst_addr)
+{
+   /* The blorp_mem_copy shaders write memory through pointers, protected
+    * memory won't work.
+    */
+   if (src_addr.protected || dst_addr.protected)
+      return true;
+
+   /* Support for newer platforms will be added soon. */
+   if (device->info->verx10 < 200)
+      return true;
+
+   return false;
+}
+
 static void
 copy_memory(struct anv_device *device,
             struct blorp_batch *batch,
@@ -1246,7 +1269,10 @@ copy_memory(struct anv_device *device,
                                                   dst_addr.protected)),
    };
 
-   blorp_buffer_copy(batch, src, dst, size);
+   if (blorp_copy_must_use_blit(device, src_addr, dst_addr))
+      blorp_blit_buffer_copy(batch, src, dst, size);
+   else
+      blorp_mem_copy(batch, src, dst, size);
 }
 
 void
@@ -1307,6 +1333,7 @@ anv_cmd_buffer_update_addr(
     VkDeviceSize                                dataSize,
     const void*                                 pData)
 {
+   struct anv_device *device = cmd_buffer->device;
    struct blorp_batch batch;
    anv_blorp_batch_init(cmd_buffer, &batch,
                         &(struct anv_blorp_batch_params) {
@@ -1361,7 +1388,10 @@ anv_cmd_buffer_update_addr(
                              address.protected)),
       };
 
-      blorp_buffer_copy(&batch, src, dst, copy_size);
+      if (blorp_copy_must_use_blit(device, address, tmp_addr))
+         blorp_blit_buffer_copy(&batch, src, dst, copy_size);
+      else
+         blorp_mem_copy(&batch, src, dst, copy_size);
 
       dataSize -= copy_size;
       address = anv_address_add(address, copy_size);
@@ -1381,6 +1411,9 @@ void anv_CmdUpdateMemoryKHR(
     const void*                                 pData)
 {
    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+
+   if (pDstRange->size == 0)
+      return;
 
    anv_cmd_buffer_update_addr(cmd_buffer,
                               anv_address_from_range_flags(*pDstRange, dstFlags),
@@ -1457,6 +1490,9 @@ void anv_CmdFillMemoryKHR(
     uint32_t                                    data)
 {
    ANV_FROM_HANDLE(anv_cmd_buffer, cmd_buffer, commandBuffer);
+
+   if (pDstRange->size == 0)
+      return;
 
    anv_cmd_buffer_fill_area(cmd_buffer,
                             anv_address_from_range_flags(*pDstRange, dstFlags),
@@ -2633,7 +2669,8 @@ resolve_image(struct anv_cmd_buffer *cmd_buffer,
    anv_foreach_image_aspect_bit(aspect_bit, src_image,
                                 region->srcSubresource.aspectMask) {
       const VkImageAspectFlags aspect = (1 << aspect_bit);
-      const uint32_t plane = anv_image_aspect_to_plane(src_image, aspect);
+      const uint32_t src_plane = anv_image_aspect_to_plane(src_image, aspect);
+      const uint32_t dst_plane = anv_image_aspect_to_plane(dst_image, aspect);
 
       enum isl_aux_usage src_aux_usage =
          anv_layout_to_aux_usage(cmd_buffer->device->info, src_image,
@@ -2654,8 +2691,8 @@ resolve_image(struct anv_cmd_buffer *cmd_buffer,
          vk_to_blorp_resolve_mode(res_info->resolveMode) :
          BLORP_FILTER_NONE;
 
-      enum isl_format src_format = src_image->planes[plane].primary_surface.isl.format;
-      enum isl_format dst_format = dst_image->planes[plane].primary_surface.isl.format;
+      enum isl_format src_format = src_image->planes[src_plane].primary_surface.isl.format;
+      enum isl_format dst_format = dst_image->planes[dst_plane].primary_surface.isl.format;
       if (skip_srgb_decode) {
          src_format = isl_format_srgb_to_linear(src_format);
          dst_format = isl_format_srgb_to_linear(dst_format);

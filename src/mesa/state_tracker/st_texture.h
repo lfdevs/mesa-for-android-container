@@ -30,6 +30,7 @@
 
 
 #include "pipe/p_context.h"
+#include "pipe/p_screen.h"
 #include "util/format/u_format.h"
 #include "util/u_sampler.h"
 #include "util/simple_mtx.h"
@@ -145,6 +146,18 @@ st_get_view_format(struct gl_texture_object *stObj)
    if (!stObj)
       return PIPE_FORMAT_NONE;
    return stObj->surface_based ? stObj->surface_format : stObj->pt->format;
+}
+
+static inline bool
+st_needs_yuv_plane_views(struct pipe_screen *screen,
+                         enum pipe_format view_format,
+                         const struct pipe_resource *pt)
+{
+   if (view_format != pt->format)
+      return true;
+
+   return util_format_is_yuv(view_format) &&
+          screen->caps.needs_split_planar_samplers;
 }
 
 
@@ -288,6 +301,14 @@ st_update_single_texture(struct st_context *st,
                          bool ignore_srgb_decode,
                          unsigned num_norelease_views,
                          const struct pipe_sampler_view **norelease_views);
+
+unsigned
+st_add_yuv_plane_views(struct pipe_context *pipe,
+                       struct gl_texture_object *stObj,
+                       const struct pipe_sampler_view *view,
+                       GLbitfield used_slots,
+                       struct pipe_sampler_view **sampler_views,
+                       unsigned *extra_sampler_views);
 
 unsigned
 st_get_sampler_views(struct st_context *st,

@@ -1985,6 +1985,11 @@ DEFINE_ALIAS_FUNCTION(unmarshal_VkPhysicalDeviceShaderIntegerDotProductPropertie
                       unmarshal_VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR)
 
 #endif
+#ifdef VK_KHR_pipeline_library
+void unmarshal_VkPipelineLibraryCreateInfoKHR(VulkanStreamGuest* vkStream, VkStructureType rootType,
+                                              VkPipelineLibraryCreateInfoKHR* forUnmarshaling);
+
+#endif
 #ifdef VK_KHR_synchronization2
 DEFINE_ALIAS_FUNCTION(unmarshal_VkMemoryBarrier2, unmarshal_VkMemoryBarrier2KHR)
 
@@ -2729,6 +2734,9 @@ void unmarshal_VkDebugMetadataGuestThreadIdGOOGLE(
 void unmarshal_VkGuestCapabilitiesGOOGLE(VulkanStreamGuest* vkStream, VkStructureType rootType,
                                          VkGuestCapabilitiesGOOGLE* forUnmarshaling);
 
+void unmarshal_VkHostPointerResolveGOOGLE(VulkanStreamGuest* vkStream, VkStructureType rootType,
+                                          VkHostPointerResolveGOOGLE* forUnmarshaling);
+
 #define OP_vkMapMemoryIntoAddressSpaceGOOGLE 20317
 #define OP_vkUpdateDescriptorSetWithTemplateSizedGOOGLE 20320
 #define OP_vkBeginCommandBufferAsyncGOOGLE 20321
@@ -2759,6 +2767,10 @@ void unmarshal_VkDebugMetadataGOOGLE(VulkanStreamGuest* vkStream, VkStructureTyp
                                      VkDebugMetadataGOOGLE* forUnmarshaling);
 
 #define OP_vkSetDebugMetadataAsyncGOOGLE 236453297
+#define OP_vkResetFencesAsyncGOOGLE 265428372
+#define OP_vkResetCommandPoolAsyncGOOGLE 283932813
+#define OP_vkResetDescriptorPoolAsyncGOOGLE 251966118
+#define OP_vkResetEventAsyncGOOGLE 211041550
 #endif
 #ifdef VK_EXT_border_color_swizzle
 void unmarshal_VkPhysicalDeviceBorderColorSwizzleFeaturesEXT(

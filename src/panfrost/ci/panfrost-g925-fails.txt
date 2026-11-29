@@ -2,10 +2,6 @@ angle-KHR-GLES31.core.shader_atomic_counters.advanced-usage-multi-stage,Fail
 angle-KHR-GLES31.core.shader_storage_buffer_object.advanced-matrix-vsfs,Fail
 angle-KHR-GLES31.core.shader_storage_buffer_object.advanced-usage-sync-vsfs,Fail
 
-# VKCTS 1.4.4.2 -> 1.4.5.3 uprev
-dEQP-VK.wsi.xcb.present_timing.query.parallel.parallel,Fail
-dEQP-VK.wsi.xlib.present_timing.basic.timing_queue,Fail
-
 dEQP-VK.api.driver_properties.conformance_version,Fail
 
 # uprev ANGLE in Mesa
@@ -29,3 +25,38 @@ angle-dEQP-GLES2.functional.negative_api.texture.compressedteximage2d_width_heig
 angle-dEQP-GLES2.functional.negative_api.texture.compressedteximage2d_width_height_max_cube_pos_y,Fail
 angle-dEQP-GLES2.functional.negative_api.texture.compressedteximage2d_width_height_max_cube_pos_z,Fail
 angle-dEQP-GLES2.functional.negative_api.texture.generatemipmap_zero_level_array_compressed,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_depth,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_msaa_color,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_msaa_depth,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_msaa_stencil,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.sub.unbind_blit_stencil,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.whole.unbind_blit_depth,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.whole.unbind_blit_msaa_color,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.whole.unbind_blit_msaa_depth,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.whole.unbind_blit_msaa_stencil,Fail
+angle-dEQP-GLES3.functional.fbo.invalidate.whole.unbind_blit_stencil,Fail
+angle-KHR-GLES3.framebuffer_blit.multisampled_to_singlesampled_blit_depth_config_test,Fail
+angle-KHR-GLES3.framebuffer_blit.scissor_blit,Fail
+angle-KHR-GLES3.packed_depth_stencil.blit.depth24_stencil8,Fail
+angle-KHR-GLES3.packed_depth_stencil.blit.depth32f_stencil8,Fail
+angle-KHR-GLES31.core.texture_storage_multisample.FunctionalTests.blitting_multisampled_depth_attachment,Fail
+
+# VKCTS 1.4.6.2 -> 1.4.7.0 uprev
+dEQP-VK.pipeline.fast_linked_library.multisample.conservative_with_full_coverage.overestimate.samples_16_mask_all_on,Fail
+dEQP-VK.pipeline.fast_linked_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_1_0,Fail
+dEQP-VK.pipeline.fast_linked_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_25,Fail
+dEQP-VK.pipeline.fast_linked_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_5,Fail
+dEQP-VK.pipeline.fast_linked_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_75,Fail
+dEQP-VK.pipeline.fast_linked_library.multisample.conservative_with_full_coverage.overestimate.samples_16_plain_conservative,Fail
+dEQP-VK.pipeline.monolithic.multisample.conservative_with_full_coverage.overestimate.samples_16_mask_all_on,Fail
+dEQP-VK.pipeline.monolithic.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_1_0,Fail
+dEQP-VK.pipeline.monolithic.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_25,Fail
+dEQP-VK.pipeline.monolithic.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_5,Fail
+dEQP-VK.pipeline.monolithic.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_75,Fail
+dEQP-VK.pipeline.monolithic.multisample.conservative_with_full_coverage.overestimate.samples_16_plain_conservative,Fail
+dEQP-VK.pipeline.pipeline_library.multisample.conservative_with_full_coverage.overestimate.samples_16_mask_all_on,Fail
+dEQP-VK.pipeline.pipeline_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_1_0,Fail
+dEQP-VK.pipeline.pipeline_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_25,Fail
+dEQP-VK.pipeline.pipeline_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_5,Fail
+dEQP-VK.pipeline.pipeline_library.multisample.conservative_with_full_coverage.overestimate.samples_16_min_0_75,Fail
+dEQP-VK.pipeline.pipeline_library.multisample.conservative_with_full_coverage.overestimate.samples_16_plain_conservative,Fail

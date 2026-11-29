@@ -349,7 +349,6 @@ ProfileToPipe(VAProfile profile)
 typedef struct {
    struct vl_screen *vscreen;
    struct pipe_context *pipe;
-   struct pipe_context *pipe2;
    struct handle_table *htab;
    struct set *surfaces;
    struct pipe_video_codec *proc;

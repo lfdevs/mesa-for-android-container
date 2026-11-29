@@ -67,49 +67,64 @@ struct jay_codegen {
 };
 
 static inline gen_operand
-to_gen_operand(
-   jay_function *f, const jay_inst *I, signed idx, unsigned simd_offs, bool hi)
+to_gen_operand(jay_function *f,
+               const jay_inst *I,
+               signed idx,
+               unsigned simd_offs)
 {
    const struct intel_device_info *devinfo = f->shader->devinfo;
    bool is_dest = idx < 0;
    enum jay_type type = is_dest ? I->type : jay_src_type(I, idx);
    jay_def d = is_dest ? I->dst : I->src[idx];
-   hi |= d.hi;
 
    gen_operand R;
-   unsigned reg = d.reg, count = jay_num_values(d);
-   unsigned offset_B = 0, grf = 0;
-   assert(!hi || d.file == GPR || d.file == FLAG);
+   struct jay_register_block block = { .stride = JAY_STRIDE_4 /* default */ };
+   unsigned reg_w = d.reg, offset_B = 0, grf = 0;
 
-   if (count && (d.file == GPR || d.file == UGPR)) {
-      struct jay_register_block block =
-         jay_lookup_block(&f->shader->partition, d.reg, d.file);
-
+   if (!jay_is_null(d) && (d.file == GPR || d.file == UGPR)) {
+      block = jay_lookup_block(&f->shader->partition, reg_w, d.file);
       grf = block.start_grf;
-      reg -= block.start_gpr;
-
-      assert(reg + count <= block.len_gpr && "must not cross partitions");
+      reg_w -= block.start_gpr;
+      assert(reg_w + jay_num_regs(d) <= block.len_gpr &&
+             "must not cross partitions");
    }
 
    if (jay_is_imm(d)) {
-      /* Immediates have size restrictions but can zero extend */
+      uint32_t imm = jay_as_uint(d);
+
+      /* Immediates have size restrictions but can sign/zero extend */
       if (jay_type_size_bits(type) == 64) {
          type = jay_type_resize(type, 32);
       } else if (jay_num_isa_srcs(I) == 3) {
-         assert(jay_as_uint(d) <= UINT16_MAX);
-         type = JAY_TYPE_U16;
+         /* First apply sign-extend so we get the logical 32-bit immediate */
+         if (jay_base_type(type) == JAY_TYPE_S) {
+            imm = util_sign_extend(imm, jay_type_size_bits(type));
+         }
+
+         if (jay_type_is_any_float(type)) {
+            /* Float types need to match */
+            assert(imm <= UINT16_MAX && type == JAY_TYPE_F16);
+         } else if (jay_base_type(type) == JAY_TYPE_S &&
+                    (int16_t) imm == (int32_t) imm) {
+            /* Sign-extend 16-bit */
+            type = JAY_TYPE_S16;
+         } else {
+            /* Zero-extend 16-bit */
+            assert(imm <= UINT16_MAX);
+            type = JAY_TYPE_U16;
+         }
       }
 
-      R = gen_imm_ud(jay_as_uint(d));
+      R = gen_imm_ud(imm);
    } else if (jay_is_null(d)) {
       R = gen_null();
    } else if (d.file == UGPR || (d.file == ACCUM && I->uniform)) {
       if (d.file == UGPR) {
-         grf += (reg / jay_ugpr_per_grf(f->shader));
-         offset_B = (reg % jay_ugpr_per_grf(f->shader)) * 4;
+         grf += (reg_w / (2 * jay_ugpr_per_grf(f->shader)));
+         offset_B = (reg_w % (2 * jay_ugpr_per_grf(f->shader))) * 2;
          R = gen_grf(grf, 0);
       } else {
-         R = gen_accumulator(reg * jay_grf_per_gpr(f->shader) / 2);
+         R = gen_accumulator(reg_w * jay_grf_per_gpr(f->shader) / 2);
       }
       R = gen_retype(gen_restride(R, 0, 1, 0), GEN_TYPE_UD);
 
@@ -124,11 +139,9 @@ to_gen_operand(
       if (jay_num_values(d) > jay_type_vector_length(type) &&
           (I->uniform || I->op == JAY_OPCODE_MOV || I->op == JAY_OPCODE_CVT)) {
          unsigned simd_width = jay_simd_width_physical(f->shader, I);
-         uint32_t type_bits = jay_type_size_bits(type);
-         unsigned stride_bits = type_bits;
 
          R = gen_byte_offset(devinfo, R,
-                             simd_offs * simd_width * stride_bits / 8);
+                             simd_offs * simd_width * jay_type_size_B(type));
       }
 
       /* Some operations have special restrictions on the destination stride,
@@ -145,7 +158,7 @@ to_gen_operand(
          if ((I->type == JAY_TYPE_F16 && !jay_type_is_any_float(src0_type)) ||
              (src0_type == JAY_TYPE_F16 && !jay_type_is_any_float(I->type))) {
             assert(jay_num_values(d) == 1 && "must not vectorize HF<->Int");
-            R = gen_restride(R, 8, 2, 4);
+            R = gen_restride(R, 4, 2, 2);
          }
 
          /* Packed floats have restrictions on mixed sizes.  Use <2>. */
@@ -160,39 +173,30 @@ to_gen_operand(
          }
       }
    } else if (d.file == GPR || d.file == ACCUM) {
-      struct jay_register_block block = { 0 };
-      enum jay_stride def_stride =
-         d.file == GPR ? jay_def_stride(f->shader, d) : JAY_STRIDE_4;
-      uint32_t type_bits = jay_type_size_bits(type);
-      unsigned stride_bits = jay_stride_to_bits(def_stride);
+      uint32_t type_B = jay_type_size_B(type);
+      unsigned stride_B = jay_stride_to_bits(block.stride) / 8;
       unsigned simd_width_instr = jay_simd_width_physical(f->shader, I);
-      unsigned simd_width_block = f->shader->dispatch_width;
+      unsigned simd_width_block = f->shader->dispatch_width >> block.split;
 
-      if (d.file == GPR) {
-         block = jay_lookup_block(&f->shader->partition, d.reg, d.file);
-         simd_width_block >>= block.split;
-      }
-
-      assert(!(block.split && def_stride == JAY_STRIDE_2) &&
+      assert(!(block.split && block.stride == JAY_STRIDE_2) &&
              "todo: handle this case");
       assert(simd_width_block >= simd_width_instr);
 
       unsigned subblock_grf =
          jay_grf_per_gpr_at_width(f->shader, simd_width_block);
 
-      if (def_stride == JAY_STRIDE_2) {
+      if (block.stride == JAY_STRIDE_2) {
          /* Select between lo/hi halves of the GPR */
-         grf += reg * jay_grf_per_gpr(f->shader);
-         offset_B = hi ? 2 * f->shader->dispatch_width : 0;
+         grf += (reg_w / 2) * jay_grf_per_gpr(f->shader);
+         offset_B = (reg_w & 1) * 2 * f->shader->dispatch_width;
       } else {
          /* Treat low bits as an offset in 2-byte words into the GRF */
-         unsigned r = (reg * 2) + hi;
-         unsigned mask = BITFIELD_MASK(stride_bits / 32);
-         grf += ((r & ~mask) / 2) * subblock_grf;
-         offset_B = (r & mask) * 2;
+         unsigned mask = BITFIELD_MASK(stride_B / 4);
+         grf += ((reg_w & ~mask) / 2) * subblock_grf;
+         offset_B = (reg_w & mask) * 2;
       }
 
-      R = d.file == GPR ? gen_grf(grf, 0) : gen_accumulator(grf / 2);
+      R = d.file == GPR ? gen_grf(grf, 0) : gen_accumulator(grf);
       R = gen_restride(R, 1, 1, 0);
 
       /* SIMD split multiplication always uses acc0, so skip the usual SIMD
@@ -207,19 +211,19 @@ to_gen_operand(
       unsigned offs_in_subblock_lanes = simd_offs_lanes % simd_width_block;
       unsigned subblock_idx = simd_offs_lanes / simd_width_block;
 
-      unsigned grf_size_B = jay_ugpr_per_grf(f->shader) * 4;
-      unsigned subblock_B = block.len_gpr * subblock_grf * grf_size_B;
+      unsigned grf_size_B = jay_grf_size_B(f->shader);
+      unsigned subblock_B = (block.len_gpr / 2) * subblock_grf * grf_size_B;
       unsigned subblock_offs_B = subblock_idx * subblock_B;
-      unsigned local_offs_B = offs_in_subblock_lanes * (stride_bits / 8);
+      unsigned local_offs_B = offs_in_subblock_lanes * stride_B;
 
       R = gen_byte_offset(devinfo, R, subblock_offs_B + local_offs_B);
 
-      if (stride_bits == (type_bits * 4)) {
+      if (stride_B == (type_B * 4)) {
          R = gen_restride(R, 8, 2, 4);
-      } else if (stride_bits == (type_bits * 2)) {
+      } else if (stride_B == (type_B * 2)) {
          R = gen_restride(R, 4, 2, 2);
       } else {
-         assert(stride_bits == type_bits);
+         assert(stride_B == type_B);
       }
 
       /* Broadcast is equivalent to <8, 8, 1> for SIMD1 instructions. Use that
@@ -234,9 +238,7 @@ to_gen_operand(
        * SIMD1 instructions and are never SIMD split.
        */
       assert(simd_offs == 0 || idx >= 0);
-      unsigned flag_B = jay_type_size_bits(jay_flag_type(f)) / 8;
-      unsigned offs_B = (d.reg * flag_B) + (hi ? 2 : 0);
-      R = gen_flag(offs_B / 2);
+      R = gen_flag(d.reg);
    } else if (d.file == J_ADDRESS) {
       R = gen_address(d.reg);
    } else if (d.file == J_ARF && jay_base_index(d) == GEN_ARF_STATE) {
@@ -290,7 +292,7 @@ static const struct {
    OP(ADD_RTNE, ADD, 2),
    OP(AND, AND, 2),
    OP(AND_U32_U16, AND, 2),
-   OP(AND_SN_S32, AND, 2),
+   OP(AND_SN, AND, 2),
    OP(ASR, ASR, 2),
    OP(AVG, AVG, 2),
    OP(BFE, BFE, 3),
@@ -353,6 +355,7 @@ static const struct {
    OP(SHR_ODD_SUBSPANS_BY_4, SHR, 1),
    OP(SHR, SHR, 2),
    OP(MOV_INDIRECT, MOV, 2),
+   OP(MOVI, MOVI, 2),
    OP(SYNC, SYNC, 1),
    OP(WHILE, WHILE, 0),
    OP(XOR, XOR, 2),
@@ -392,16 +395,15 @@ emit(struct jay_codegen *jc,
    }
 
    if (pred) {
-      unsigned reg = pred->reg * jay_phys_flag_per_virt(f->shader);
-      gen->flag_nr = reg / 2;
-      gen->flag_subnr = reg % 2;
+      gen->flag_nr = pred->reg / 2;
+      gen->flag_subnr = pred->reg % 2;
    }
 
    gen->opcode = jay_to_gen_opcodes[I->op].op;
-   gen->dst = to_gen_operand(f, I, -1, I->simd_offs, false);
+   gen->dst = to_gen_operand(f, I, -1, I->simd_offs);
 
    for (unsigned i = 0; i < jay_to_gen_opcodes[I->op].num_srcs; ++i) {
-      gen->src[i] = to_gen_operand(f, I, i, I->simd_offs, false);
+      gen->src[i] = to_gen_operand(f, I, i, I->simd_offs);
    }
 
    switch (I->op) {
@@ -422,18 +424,16 @@ emit(struct jay_codegen *jc,
       break;
 
    case JAY_OPCODE_DESWIZZLE_ODD: {
-      unsigned stride = jay_ugpr_per_grf(f->shader) * 4;
       bool hi = I->simd_offs == 0 ? true : jay_deswizzle_odd_src2_hi(I);
       gen->chan_offset = 0;
       gen->src[0] =
-         gen_byte_offset(jc->devinfo,
-                         to_gen_operand(f, I, I->simd_offs, 0, false),
-                         hi ? stride : 0);
+         gen_byte_offset(jc->devinfo, to_gen_operand(f, I, I->simd_offs, 0),
+                         hi ? jay_grf_size_B(f->shader) : 0);
       break;
    }
 
    case JAY_OPCODE_DESWIZZLE_EVEN: {
-      unsigned stride = jay_ugpr_per_grf(f->shader) * 4;
+      unsigned stride = jay_grf_size_B(f->shader);
       gen->exec_size = jc->devinfo->ver < 20 ? 8 : 16;
       gen->dst = gen_byte_offset(jc->devinfo, gen->dst, stride);
       gen->src[0] = gen_byte_offset(jc->devinfo, gen->src[0],
@@ -441,35 +441,22 @@ emit(struct jay_codegen *jc,
       break;
    }
 
-   case JAY_OPCODE_CVT: {
-      unsigned index = jay_cvt_index(I);
-      bool force_hi = false;
-
-      /* We will apply a suboffset for the specific subword being converted. In
-       * the case where we have a subword (16-bit) stride, accesses to the upper
-       * half will be instead to a discontiguous GRF so we have to fix up. This
-       * affects u8->u32 conversions.
-       */
-      if (I->src[0].file == GPR) {
-         unsigned type_size_B = jay_type_size_bits(jay_cvt_src_type(I)) / 8;
-         unsigned index_B = index * type_size_B;
-         unsigned stride_B =
-            jay_stride_to_bits(jay_def_stride(f->shader, I->src[0])) / 8;
-
-         if (index_B >= stride_B) {
-            assert(stride_B == 2 && index_B <= 4 && !I->src[0].hi);
-            force_hi = true;
-            index = (index_B % stride_B) / type_size_B;
-         }
-      }
-
-      gen_operand src = to_gen_operand(f, I, 0, I->simd_offs, force_hi);
-      gen->src[0] = gen_element_offset(jc->devinfo, src, index);
+   case JAY_OPCODE_CVT:
+      gen->src[0] =
+         gen_element_offset(jc->devinfo, gen->src[0], jay_cvt_index(I));
       break;
-   }
 
    case JAY_OPCODE_SYNC:
-      gen->src[0] = gen_restride(gen->src[0], 0, 1, 0);
+      /* Use gen_null() as-is which leaves the type zeroed. This is necessary to
+       * compact syncs, but it is invalid for instructions that respect the
+       * type, so this is the simplest solution.
+       */
+      if (jay_is_null(I->src[0])) {
+         gen->src[0] = gen_null();
+      } else {
+         gen->src[0] = gen_restride(gen->src[0], 0, 1, 0);
+      }
+
       gen->sync.func = (gen_sync_func) jay_sync_op(I);
       break;
 
@@ -518,11 +505,11 @@ emit(struct jay_codegen *jc,
           I->src[1].file == J_ADDRESS) &&
          "if ex_desc is not null or immediate, it must be an address register");
 
-      gen_operand ex_desc = to_gen_operand(f, I, 1, I->simd_offs, false);
+      gen_operand ex_desc = to_gen_operand(f, I, 1, I->simd_offs);
       gen->src[0] =
-         gen_retype(to_gen_operand(f, I, 2, I->simd_offs, false), GEN_TYPE_UD);
+         gen_retype(to_gen_operand(f, I, 2, I->simd_offs), GEN_TYPE_UD);
       gen->src[1] =
-         gen_retype(to_gen_operand(f, I, 3, I->simd_offs, false), GEN_TYPE_UD);
+         gen_retype(to_gen_operand(f, I, 3, I->simd_offs), GEN_TYPE_UD);
 
       gen->opcode = jay_send_check_tdr(I) ? GEN_OP_SENDC : GEN_OP_SEND;
       gen->send.eot = jay_send_eot(I);
@@ -536,16 +523,14 @@ emit(struct jay_codegen *jc,
          gen->send.desc_is_reg = true;
 
       if (ex_desc.file == GEN_IMM) {
-         assert(jay_send_ex_desc_imm(I) == 0);
          gen->send.ex_desc_imm = ex_desc.imm;
       } else {
+         uint32_t ex_imm = jay_send_ex_desc_imm(I);
          gen->send.ex_desc_is_reg = true;
          gen->send.ex_desc_subnr = ex_desc.subnr;
-         gen->send.ex_desc_imm_extra = jay_send_ex_desc_imm(I);
+         gen->send.ex_desc_imm_extra = ex_imm & INTEL_MASK(31, 12);
+         gen->send.src1_len = gen_message_ex_desc_ex_mlen(jc->devinfo, ex_imm);
       }
-
-      if (jay_send_bindless(I) || gen->send.sfid == GEN_SFID_UGM)
-         gen->send.src1_len = jay_send_ex_mlen(I) / reg_unit(jc->devinfo);
 
       break;
    }
@@ -595,7 +580,7 @@ emit(struct jay_codegen *jc,
       break;
 
    case JAY_OPCODE_ZIP:
-      gen->src[0] = to_gen_operand(f, I, I->simd_offs, 0, false);
+      gen->src[0] = to_gen_operand(f, I, I->simd_offs, 0);
       break;
 
    case JAY_OPCODE_EXTRACT_BYTE_PER_8LANES: {
@@ -620,13 +605,16 @@ emit(struct jay_codegen *jc,
    case JAY_OPCODE_MOV_INDIRECT:
       /* UGPR broadcasts are both useless (degrading to a plain move) and would
        * generate incorrect code (since we do not zero out the offset). Just
-       * assert that we don't see them, we handled them during isel.
+       * assert that we don't see them, we handled them during isel.  Sub-dword
+       * reads can select a byte or word within a scalar UGPR.
        */
       assert(I->src[0].file == GPR ||
-             (I->src[0].file == UGPR && jay_num_values(I->src[0]) > 1));
+             (I->src[0].file == UGPR &&
+              (jay_num_values(I->src[0]) > 1 ||
+               jay_type_size_bits(I->type) < 32)));
 
       gen->src[0] = gen_grf(0, I->src[1].reg);
-      gen->src[0].type = GEN_TYPE_UD;
+      gen->src[0].type = to_gen_reg_type(I->type);
       gen->src[0].indirect = true;
       gen->src[0].addr_imm = 0;
 
@@ -639,6 +627,26 @@ emit(struct jay_codegen *jc,
          gen->src[0] = gen_restride(gen->src[0], 0, 1, 0);
       }
       break;
+
+   case JAY_OPCODE_MOVI: {
+      unsigned base_B = jay_reg_offset_B(f->shader, I->src[0]);
+      unsigned grf_size = jc->devinfo->grf_size;
+
+      assert(jay_type_size_bits(I->type) == 32);
+      /* a0.n[5:0] + imm[5:0] wraps within the GRF, so the data must not
+       * cross a GRF boundary.
+       */
+      assert(base_B % grf_size + 4 * f->shader->dispatch_width <= grf_size);
+
+      gen->src[0] = gen_grf(0, I->src[1].reg);
+      gen->src[0].type = GEN_TYPE_UD;
+      gen->src[0].indirect = true;
+      gen->src[0].addr_imm = 0;
+      gen->src[0] = gen_restride(gen->src[0], 1, 1, 0);
+      assert(base_B <= UINT16_MAX);
+      gen->src[1] = gen_imm_uw(base_B);
+      break;
+   }
 
    case JAY_OPCODE_HALT:
       if (jay_halt_predicate_all(I)) {
@@ -712,13 +720,14 @@ emit(struct jay_codegen *jc,
    }
 }
 
-struct jay_shader_bin *
+intel_shader_bin *
 jay_to_binary(jay_shader *s,
               void *const_data,
               size_t const_data_size,
               bool debug)
 {
-   struct jay_shader_bin *bin = rzalloc(s, struct jay_shader_bin);
+   intel_shader_bin *bin = rzalloc(s, intel_shader_bin);
+   bin->info = s->info;
    void *mem_ctx = ralloc_context(NULL);
 
    int total_gen_insts = 0;
@@ -743,6 +752,19 @@ jay_to_binary(jay_shader *s,
             }
 
             last = I;
+
+            /* Apply suboffsets first to avoid issues with u8->u32 strides */
+            if (I->op == JAY_OPCODE_CVT) {
+               unsigned type_size_B =
+                  jay_type_size_bits(jay_cvt_src_type(I)) / 8;
+
+               if (type_size_B < 4) {
+                  unsigned index_B = jay_cvt_index(I) * type_size_B;
+                  I->src[0].reg += index_B / 2;
+                  I->src[0].size = JAY_SIZE_16;
+                  jay_set_cvt_index(I, index_B & 1);
+               }
+            }
          }
       }
    }
@@ -762,7 +784,6 @@ jay_to_binary(jay_shader *s,
    util_dynarray_init(&jc.loop_stack, mem_ctx);
    util_dynarray_init(&jc.relocs, bin);
 
-   struct brw_stage_prog_data *prog_data = &s->prog_data->base;
    int code_size;
 
    /* TODO: Multifunction properly */
@@ -873,27 +894,26 @@ jay_to_binary(jay_shader *s,
          debug_archiver_finish_file(s->archiver);
 
          FILE *bin_dump = debug_archiver_start_file(
-            s->archiver, ralloc_asprintf(s, "GEN%u/0.bin", s->dispatch_width));
+            s->archiver, ralloc_asprintf(s, "BIN%u/0", s->dispatch_width));
          fwrite(jc.output, 1, jc.output_size, bin_dump);
          debug_archiver_finish_file(s->archiver);
       }
    }
 
-   assert(prog_data->const_data_size == 0);
+   assert(bin->info.const_data_size == 0);
    if (const_data_size > 0) {
       unsigned offset = align(jc.output_size, 32);
       assert(offset + const_data_size <= output_capacity);
       memcpy(jc.output + offset, const_data, const_data_size);
       jc.output_size = offset + const_data_size;
-      prog_data->const_data_size = const_data_size;
-      prog_data->const_data_offset = offset;
+      bin->info.const_data_size = const_data_size;
+      bin->info.const_data_offset = offset;
    }
 
-   prog_data->relocs = jc.relocs.data;
-   prog_data->num_relocs = num_relocs;
-
-   bin->kernel = (const uint32_t *) jc.output;
-   bin->size = jc.output_size;
+   bin->code = jc.output;
+   bin->code_size = jc.output_size;
+   bin->relocs = jc.relocs.data;
+   bin->num_relocs = num_relocs;
 
    ralloc_free(mem_ctx);
    return bin;

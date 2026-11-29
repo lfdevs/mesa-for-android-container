@@ -65,6 +65,8 @@ etna_alu_to_scalar_filter_cb(const nir_instr *instr, const void *data)
    case nir_op_fsin:
    case nir_op_fdiv:
    case nir_op_imul:
+   case nir_op_imul_high:
+   case nir_op_umul_high:
       return true;
    /* TODO: can do better than alu_to_scalar for vector compares */
    case nir_op_b32all_fequal2:
@@ -502,6 +504,7 @@ get_src(struct etna_compile *c, nir_src *src)
       case nir_intrinsic_load_reg:
       case nir_intrinsic_ddx:
       case nir_intrinsic_ddy:
+      case nir_intrinsic_load_helper_invocation:
          return ra_src(c, src);
       case nir_intrinsic_load_front_face:
          return (hw_src) { .use = 1, .rgroup = ISA_REG_GROUP_INTERNAL };
@@ -693,6 +696,21 @@ emit_intrinsic(struct etna_compile *c, nir_intrinsic_instr * intr)
    case nir_intrinsic_terminate:
       etna_emit_discard(c, SRC_DISABLE);
       break;
+   case nir_intrinsic_load_helper_invocation: {
+      unsigned dst_swiz;
+      struct etna_inst_dst dst = ra_def(c, &intr->def, &dst_swiz);
+
+      /* The hlp condition ignores the sources. */
+      emit_inst(c, &(struct etna_inst) {
+         .dst = dst,
+         .opcode = ISA_OPC_CMP,
+         .cond = ISA_COND_HLP,
+         .type = ISA_TYPE_U32,
+         .src[0] = etna_immediate_int(0),
+         .src[1] = etna_immediate_int(0),
+         .src[2] = etna_immediate_int(-1),
+      });
+   } break;
    case nir_intrinsic_ddx: {
       unsigned dst_swiz;
       struct etna_inst_dst dst = ra_def(c, &intr->def, &dst_swiz);
@@ -1496,6 +1514,7 @@ compile_shader(struct etna_shader_variant *v, bool spill_constants)
    NIR_PASS(_, s, nir_lower_alu_to_scalar, etna_alu_to_scalar_filter_cb, c->info);
 
    NIR_PASS(_, s, nir_remove_dead_variables, nir_var_function_temp, NULL);
+   NIR_PASS(_, s, nir_lower_frexp);
    NIR_PASS(_, s, nir_opt_algebraic_late);
 
    NIR_PASS(_, s, nir_move_vec_src_uses_to_dest, false);

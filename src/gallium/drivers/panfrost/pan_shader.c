@@ -155,7 +155,7 @@ panfrost_shader_compile(struct panfrost_screen *screen, const nir_shader *ir,
       }
 
       if (key->fs.line_smooth) {
-         NIR_PASS(_, s, nir_lower_poly_line_smooth, 16);
+         NIR_PASS(_, s, nir_lower_poly_line_smooth, true, 16);
          NIR_PASS(_, s, nir_shader_intrinsics_pass,
                   lower_load_poly_line_smooth_enabled,
                   nir_metadata_control_flow, key);
@@ -517,16 +517,21 @@ panfrost_create_shader_state(struct pipe_context *pctx,
    /* PLS lowering is not taken care of by glsl_to_nir(), so do it here. */
    if (nir->info.stage == MESA_SHADER_FRAGMENT &&
        nir->info.fs.accesses_pixel_local_storage) {
-      /* Try to optimize the case where inout PLS vars are never
-       * read/written to. Needs to be called before
-       * nir_lower_io_vars_to_temporaries() because the copy_derefs
-       * inserted there prevent us from detecting PLS usage.
+      /* Delete any unaccessed PLS vars.  If we never read or write it, we
+       * don't need it anymore.  The data will sit in tile memory untouched.
+       * This prevents us from inserting unnecessary loads and stores for
+       * untouched inout PLS vars.  For untouched out PLS vars, the garbage
+       * that's sitting there now is just as good as the garbage we'd write.
+       *
+       * This prevents nir_lower_io_vars_to_temporaries() from adding
+       * redundant copies to/from unused inout vars.
        */
-      NIR_PASS(_, nir, nir_downgrade_pls_vars);
+      NIR_PASS(_, nir, nir_remove_dead_variables,
+               nir_var_mem_pixel_local, NULL);
 
       /* Lower PLS vars to temporaries before we lower IOs. */
       NIR_PASS(_, nir, nir_lower_io_vars_to_temporaries,
-               nir_shader_get_entrypoint(nir), nir_var_any_pixel_local);
+               nir_shader_get_entrypoint(nir), nir_var_mem_pixel_local);
 
       /* We need to lower all the copy_deref's introduced by lower_io_to-
        * _temporaries before calling nir_lower_io.
@@ -536,7 +541,7 @@ panfrost_create_shader_state(struct pipe_context *pctx,
       NIR_PASS(_, nir, nir_lower_global_vars_to_local);
 
       /* Lower all PLS IOs. */
-      NIR_PASS(_, nir, nir_lower_io, nir_var_any_pixel_local, glsl_type_size,
+      NIR_PASS(_, nir, nir_lower_io, nir_var_mem_pixel_local, glsl_type_size,
                0);
 
       /* Lower and remove dead derefs and variables to clean up the IR. */
@@ -595,7 +600,7 @@ panfrost_create_shader_state(struct pipe_context *pctx,
 
    if (nir->info.stage == MESA_SHADER_VERTEX) {
       struct pan_varying_layout *varying_layout = &so->vs_varying_layout;
-      pan_varying_collect_formats(varying_layout, nir, dev->arch);
+      pan_varying_collect_formats(varying_layout, nir, dev->arch, false);
       pan_build_varying_layout_compact(varying_layout, nir, dev->arch);
    }
 

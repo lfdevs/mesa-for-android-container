@@ -13,6 +13,8 @@
 
 #include "ac_gpu_info.h"
 
+struct ac_cmdbuf;
+
 /* Max counters per HW block */
 #define AC_QUERY_MAX_COUNTERS 16
 
@@ -119,6 +121,10 @@ struct ac_pc_block_base {
    unsigned *select0;
    unsigned counter0_lo;
    unsigned *counters;
+   /* The high halves of the counters, for blocks where they don't directly
+    * follow the low halves.
+    */
+   unsigned *counters_hi;
 
    /* Config style */
    unsigned cfg_cntl;
@@ -225,5 +231,24 @@ ac_gfx103_get_perfcounters(uint32_t *num_blocks);
 
 const struct ac_pc_block_gfxdescr *
 ac_gfx10_get_perfcounters(uint32_t *num_blocks);
+
+void
+ac_pc_emit_shaders(enum amd_gfx_level gfx_level, struct ac_cmdbuf *cs, unsigned shaders);
+
+unsigned ac_pc_get_instance_index(const struct radeon_info *info,
+                                  const struct ac_pc_block *block,
+                                  unsigned instance);
+
+/* Select the SE, SA and instance that subsequent perf counter register
+ * accesses apply to. A negative index broadcasts writes to all of them.
+ */
+void ac_pc_emit_instance(struct ac_cmdbuf *cs, int se, int sa, int instance);
+
+void
+ac_pc_emit_select(enum amd_gfx_level gfx_level, enum amd_ip_type hw_ip,
+                  struct ac_cmdbuf *cs,
+                  struct ac_pc_block *block, unsigned count, unsigned *selectors);
+
+void ac_pc_emit_sample(struct ac_cmdbuf *cs);
 
 #endif

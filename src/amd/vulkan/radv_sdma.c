@@ -220,7 +220,7 @@ radv_sdma_copy_memory(const struct radv_device *device, struct radv_cmd_stream *
    const struct radv_physical_device *pdev = radv_device_physical(device);
 
    while (size > 0) {
-      radeon_check_space(device->ws, cs->b, 7);
+      radeon_check_space(device->ws, cs->b, 8);
       uint64_t bytes_written = ac_emit_sdma_copy_linear(cs->b, pdev->info.sdma_ip_version, src_va, dst_va, size, tmz);
 
       size -= bytes_written;
@@ -675,6 +675,14 @@ radv_sdma_supports_image(const struct radv_cmd_buffer *cmd_buffer, const struct 
    if (!pdev->info.sdma_supports_compression &&
        (radv_layout_dcc_compressed(device, image, subresource->mipLevel, image_layout, queue_mask) ||
         radv_layout_is_htile_compressed(device, image, subresource->mipLevel, image_layout, queue_mask)))
+      return false;
+
+   /* Only GFX11 can write the uncompressed DWORD to HTILE for depth-only or stencil-only and
+    * without MSAA. Otherwise, fallback to compute.
+    */
+   if (pdev->info.gfx_level < GFX12 && to_image &&
+       radv_layout_is_htile_compressed(device, image, subresource->mipLevel, image_layout, queue_mask) &&
+       !radv_image_decompress_htile_on_image_stores(device, image))
       return false;
 
    if (radv_is_format_emulated(pdev, image->vk.format))

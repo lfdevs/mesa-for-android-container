@@ -1,5 +1,5 @@
 [wrap-file]
-directory = npu-model-zoo-20260926-yolox-ti-lite
-source_url = https://gitlab.freedesktop.org/tomeu/npu-model-zoo/-/archive/20260926-yolox-ti-lite/npu-model-zoo-20260926-yolox-ti-lite.tar.gz
-source_filename = npu-model-zoo-20260926-yolox-ti-lite.tar.gz
-source_hash = fecf51e3114ded452238f90b02989b7772521842fdad6ad00166314fb5590e4f
+directory = npu-model-zoo-20261123-processed-inputs
+source_url = https://gitlab.freedesktop.org/tomeu/npu-model-zoo/-/archive/20261123-processed-inputs/npu-model-zoo-20261123-processed-inputs.tar.gz
+source_filename = npu-model-zoo-20261123-processed-inputs.tar.gz
+source_hash = 4e97677a2382e272ec6a98bf4abe9397b90818616dbc57245b6f38083a27ac53

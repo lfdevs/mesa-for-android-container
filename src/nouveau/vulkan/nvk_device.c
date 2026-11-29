@@ -10,9 +10,9 @@
 #include "nvk_physical_device.h"
 #include "nvk_sampler.h"
 #include "nvk_shader.h"
-#include "layers/nvk_app_workarounds.h"
 #include "nvkmd/nvkmd.h"
 
+#include "vk_app_workarounds.h"
 #include "vk_common_entrypoints.h"
 #include "vk_drm_syncobj.h"
 #include "vk_pipeline_cache.h"
@@ -195,29 +195,10 @@ add_entrypoints(struct dispatch_table_builder *b, const struct vk_device_entrypo
 }
 
 static void
-init_app_workarounds_entrypoints(struct nvk_device *device, struct dispatch_table_builder *b)
-{
-   const struct nvk_physical_device *pdev = nvk_device_physical(device);
-   const struct nvk_instance *instance = nvk_physical_device_instance(pdev);
-   struct vk_device_entrypoint_table table = {0};
-
-#define SET_ENTRYPOINT(app_layer, entrypoint) table.entrypoint = app_layer##_##entrypoint;
-   if (!strcmp(instance->drirc.debug.app_layer, "metroexodus")) {
-      SET_ENTRYPOINT(metro_exodus, GetSemaphoreCounterValue);
-   }
-#undef SET_ENTRYPOINT
-
-   add_entrypoints(b, &table, NVK_APP_DISPATCH_TABLE);
-}
-
-static void
 init_dispatch_tables(struct nvk_device *dev)
 {
    struct dispatch_table_builder b = {0};
    b.tables[NVK_DEVICE_DISPATCH_TABLE] = &dev->vk.dispatch_table;
-   b.tables[NVK_APP_DISPATCH_TABLE] = &dev->layer_dispatch.app;
-
-   init_app_workarounds_entrypoints(dev, &b);
 
    add_entrypoints(&b, &nvk_device_entrypoints, NVK_DISPATCH_TABLE_COUNT);
    add_entrypoints(&b, &wsi_device_entrypoints, NVK_DISPATCH_TABLE_COUNT);
@@ -231,6 +212,7 @@ nvk_CreateDevice(VkPhysicalDevice physicalDevice,
                  VkDevice *pDevice)
 {
    VK_FROM_HANDLE(nvk_physical_device, pdev, physicalDevice);
+   const struct nvk_instance *instance = nvk_physical_device_instance(pdev);
    VkResult result = VK_ERROR_OUT_OF_HOST_MEMORY;
    struct nvk_device *dev;
 
@@ -244,6 +226,10 @@ nvk_CreateDevice(VkPhysicalDevice physicalDevice,
       goto fail_alloc;
 
    init_dispatch_tables(dev);
+
+   result = vk_device_init_app_workarounds(&dev->vk, instance->drirc.debug.vk_app_layer);
+   if (result != VK_SUCCESS)
+      goto fail_init;
 
    dev->vk.shader_ops = &nvk_device_shader_ops;
    dev->vk.check_status = &nvk_device_check_status;
@@ -452,6 +438,12 @@ nvk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
 
    if (dev->copy_queries)
       vk_shader_destroy(&dev->vk, &dev->copy_queries->vk, &dev->vk.alloc);
+
+   if (dev->copy_indirect)
+      vk_shader_destroy(&dev->vk, &dev->copy_indirect->vk, &dev->vk.alloc);
+
+   if (dev->clear_r32g32b32)
+      vk_shader_destroy(&dev->vk, &dev->clear_r32g32b32->vk, &dev->vk.alloc);
 
    if (dev->nvkmd)
       nvk_device_finish_meta(dev);

@@ -3,8 +3,8 @@
 
 use crate::from_nir::*;
 use crate::ir::{
-    max_warps_per_sm, ShaderInfo, ShaderIoInfo, ShaderModel, ShaderModelInfo,
-    ShaderStageInfo,
+    ShaderInfo, ShaderIoInfo, ShaderModel, ShaderModelInfo, ShaderStageInfo,
+    max_warps_per_sm,
 };
 use crate::sph;
 
@@ -315,7 +315,9 @@ impl ShaderBin {
                             post_depth_coverage: fs_info.post_depth_coverage,
                             uses_sample_shading: fs_info.uses_sample_shading,
                             early_fragment_tests: fs_info.early_fragment_tests,
-                            _pad: [0; 135],
+                            z_min_bounded: fs_info.z_min_bounded,
+                            z_max_bounded: fs_info.z_max_bounded,
+                            _pad: [0; 133],
                         },
                     }
                 }
@@ -543,6 +545,11 @@ fn nak_compile_shader_internal(
     s.remove_annotations();
 
     pass!(s, opt_instr_sched_postpass);
+
+    if s.info.uses_ttu {
+        pass!(s, add_ttu_macrofuse_instrs);
+    }
+
     pass!(s, calc_instr_deps);
 
     s.gather_info();

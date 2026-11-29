@@ -83,7 +83,6 @@ SUPPORTED_MODULES = {
     "VK_KHR_swapchain" : HOST_MODULES,
     "VK_NV_device_diagnostic_checkpoints": ["goldfish_vk_dispatch"],
     "VK_KHR_ray_tracing_pipeline": ["goldfish_vk_dispatch"],
-    "VK_KHR_pipeline_library": HOST_MODULES,
 }
 
 # These modules will be used when the feature is not supported.
@@ -247,7 +246,7 @@ class IOStream;
 }}  // namespace gfxstream
 """
         encoderImplInclude = f"""
-#include "Resources.h"
+#include "gfxstream_vk_private.h"
 #include "ResourceTracker.h"
 #include "Validation.h"
 #include "%s.h"
@@ -332,7 +331,7 @@ class IOStream;
 """
 
         reservedmarshalImplIncludeGuest = """
-#include "Resources.h"
+#include "gfxstream_vk_private.h"
 """
 
         vulkanStreamIncludeHost = f"""

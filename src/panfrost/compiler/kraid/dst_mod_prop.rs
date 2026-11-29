@@ -405,10 +405,11 @@ impl<A: AllocSSA> DstModProp<'_, A> {
                 let Some(repl) = self.def_repl.get(&ssa) else {
                     return false;
                 };
+                debug_assert_eq!(repl.bits(), op.src_type.total_bits());
 
                 instr.op = OpCopy {
                     dst: op.dst.clone(),
-                    dst_type: op.src_type,
+                    dst_type: DataType::i(repl.bits()),
                     src: (*repl).into(),
                 }
                 .into();
@@ -579,7 +580,7 @@ impl<A: AllocSSA> DstModProp<'_, A> {
     }
 }
 
-impl Shader<'_> {
+impl Function {
     pub fn opt_dst_mod_prop(&mut self) -> bool {
         let mut mod_prop = DstModProp::new(&mut self.ssa_alloc);
 
@@ -594,6 +595,16 @@ impl Shader<'_> {
             for instr in block.instrs.iter_mut() {
                 progress |= mod_prop.try_fold_instr(instr);
             }
+        }
+        progress
+    }
+}
+
+impl Shader<'_> {
+    pub fn opt_dst_mod_prop(&mut self) -> bool {
+        let mut progress = false;
+        for f in self.functions.iter_mut() {
+            progress |= f.opt_dst_mod_prop();
         }
         progress
     }

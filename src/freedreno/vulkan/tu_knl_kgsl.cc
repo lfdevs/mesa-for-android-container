@@ -383,52 +383,93 @@ kgsl_bo_init(struct tu_device *dev,
       }
    }
 
-   struct kgsl_gpumem_alloc_id req = {
-      .size = size,
-   };
+   uint64_t kgsl_flags = 0;
 
    if (mem_property & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) {
       if (mem_property & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) {
-         req.flags |= KGSL_MEMFLAGS_IOCOHERENT;
+         kgsl_flags |= KGSL_MEMFLAGS_IOCOHERENT;
       }
 
-      req.flags |= KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT;
+      kgsl_flags |= KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT;
    } else {
-      req.flags |= KGSL_CACHEMODE_WRITECOMBINE << KGSL_CACHEMODE_SHIFT;
+      kgsl_flags |= KGSL_CACHEMODE_WRITECOMBINE << KGSL_CACHEMODE_SHIFT;
    }
 
    if (flags & TU_BO_ALLOC_GPU_READ_ONLY)
-      req.flags |= KGSL_MEMFLAGS_GPUREADONLY;
+      kgsl_flags |= KGSL_MEMFLAGS_GPUREADONLY;
 
    if (flags & TU_BO_ALLOC_REPLAYABLE)
-      req.flags |= KGSL_MEMFLAGS_USE_CPU_MAP;
+      kgsl_flags |= KGSL_MEMFLAGS_USE_CPU_MAP;
 
-   req.flags |= kgsl_align_flag(align);
+   kgsl_flags |= kgsl_align_flag(align);
 
    /* Forcing everything in the first 4GB is overkill, but we don't have many
     * other options here since we don't control iova addresses and kgsl
     * doesn't have a flag to avoid 32B rollover.
     */
    if (flags & TU_BO_ALLOC_NO_32B_ROLLOVER)
-      req.flags |= KGSL_MEMFLAGS_FORCE_32BIT;
+      kgsl_flags |= KGSL_MEMFLAGS_FORCE_32BIT;
 
+   uint32_t id;
+   uint64_t mmapsize, gpuaddr;
    int ret;
 
-   ret = safe_ioctl(dev->physical_device->local_fd,
-                    IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
-   if (ret) {
-      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
-                       "GPUMEM_ALLOC_ID failed (%s)", strerror(errno));
+   if (kgsl_flags >> 32) {
+      /* kgsl_gpumem_alloc_id only has a 32-bit flags field, which would
+       * silently drop flags such as KGSL_MEMFLAGS_FORCE_32BIT.
+       */
+      struct kgsl_gpuobj_alloc req = {
+         .size = size,
+         .flags = kgsl_flags,
+      };
+
+      ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_ALLOC, &req);
+      if (ret) {
+         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "GPUOBJ_ALLOC failed (%s)", strerror(errno));
+      }
+
+      struct kgsl_gpuobj_info info_req = {
+         .id = req.id,
+      };
+
+      ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_INFO, &info_req);
+      if (ret) {
+         const int error = errno;
+         struct kgsl_gpumem_free_id free_req = {
+            .id = req.id,
+         };
+         safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID, &free_req);
+
+         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "GPUOBJ_INFO failed (%s)", strerror(error));
+      }
+
+      id = req.id;
+      mmapsize = req.mmapsize;
+      gpuaddr = info_req.gpuaddr;
+   } else {
+      struct kgsl_gpumem_alloc_id req = {
+         .flags = (unsigned int) kgsl_flags,
+         .size = size,
+      };
+
+      ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_ALLOC_ID, &req);
+      if (ret) {
+         return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY, "GPUMEM_ALLOC_ID failed (%s)", strerror(errno));
+      }
+
+      id = req.id;
+      mmapsize = req.mmapsize;
+      gpuaddr = req.gpuaddr;
    }
 
-   struct tu_bo* bo = tu_device_lookup_bo(dev, req.id);
+   struct tu_bo* bo = tu_device_lookup_bo(dev, id);
    assert(bo && bo->gem_handle == 0);
 
    *bo = (struct tu_bo) {
-      .gem_handle = req.id,
-      .size = req.mmapsize,
-      .iova = req.gpuaddr,
-      .name = tu_debug_bos_add(dev, req.mmapsize, name),
+      .gem_handle = id,
+      .size = mmapsize,
+      .iova = gpuaddr,
+      .name = tu_debug_bos_add(dev, mmapsize, name),
       .refcnt = 1,
       .shared_fd = -1,
       .base = base,
@@ -1137,7 +1178,8 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
    struct u_vector poll_fds = { 0 };
    uint32_t lowest_timestamp = 0;
 
-   if (convert_ts_to_fd || num_fds > 0)
+   const bool use_poll = convert_ts_to_fd || num_fds > 0;
+   if (use_poll)
       u_vector_init(&poll_fds, 4, sizeof(struct pollfd));
 
    uint32_t owned_fds = 0;
@@ -1183,7 +1225,7 @@ kgsl_syncobj_wait_any(struct tu_device* device, struct kgsl_syncobj **syncobjs, 
       }
    }
 
-   if (u_vector_length(&poll_fds) == 0) {
+   if (!use_poll) {
       result = wait_timestamp_safe(device, queue->msm_queue_id, lowest_timestamp, MIN2(abs_timeout_ns, INT64_MAX));
    } else {
       int ret, i;
@@ -1739,7 +1781,7 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
    if (u_trace_submission_data) {
       mtx_lock(&queue->device->kgsl_profiling_mutex);
       result =
-         tu_suballoc_bo_alloc(&u_trace_submission_data->kgsl_timestamp_bo, &queue->device->kgsl_profiling_suballoc,
+         tu_suballoc_bo_alloc(&u_trace_submission_data->kgsl.timestamp_bo, &queue->device->kgsl_profiling_suballoc,
                               sizeof(struct kgsl_cmdbatch_profiling_buffer), 4);
       mtx_unlock(&queue->device->kgsl_profiling_mutex);
       if (result != VK_SUCCESS) {
@@ -1752,7 +1794,7 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
 
    struct kgsl_cmdbatch_profiling_buffer *profiling_buffer = NULL;
    if (u_trace_submission_data) {
-      struct tu_suballoc_bo *bo = &u_trace_submission_data->kgsl_timestamp_bo;
+      struct tu_suballoc_bo *bo = &u_trace_submission_data->kgsl.timestamp_bo;
 
       profile_obj = (struct kgsl_command_object) {
          .offset = bo->iova - bo->bo->iova,
@@ -1805,7 +1847,19 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
 
    int ret;
    uint32_t timestamp = 0;
-   uint64_t gpu_offset = 0;
+
+   if (u_trace_submission_data) {
+      struct timespec realtime = {};
+      clock_gettime(CLOCK_REALTIME, &realtime);
+
+      struct timespec boottime = {};
+      clock_gettime(CLOCK_BOOTTIME, &boottime);
+
+      u_trace_submission_data->kgsl.submit = {
+         .realtime_ns = timespec_to_nsec(&realtime),
+         .boottime_ns = timespec_to_nsec(&boottime),
+      };
+   }
 
    if (submit->bind_cmds.size == 0) {
       struct kgsl_gpu_command req = {
@@ -1887,32 +1941,8 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
 #if HAVE_PERFETTO
    if (profiling_buffer) {
       struct tu_perfetto_clocks clocks = { 0 };
-      /* We need to wait for KGSL to queue the GPU command before we can read
-       * the timestamp. Since this is just for profiling and doesn't take too
-       * long, we can just busy-wait for it.
-       */
-      while (p_atomic_read(&profiling_buffer->gpu_ticks_queued) == 0);
-
-      struct kgsl_perfcounter_read_group perf = {
-         .groupid = KGSL_PERFCOUNTER_GROUP_ALWAYSON,
-         .countable = 0,
-         .value = 0
-      };
-      struct kgsl_perfcounter_read req = {
-         .reads = &perf,
-         .count = 1,
-      };
-      if (safe_ioctl(queue->device->fd, IOCTL_KGSL_PERFCOUNTER_READ, &req) == 0) {
-         /* Older KGSL has some kind of garbage in upper 32 bits */
-         uint64_t offseted_gpu_ts = perf.value & 0xffffffff;
-         gpu_offset = tu_device_ticks_to_ns(queue->device, offseted_gpu_ts - profiling_buffer->gpu_ticks_queued);
-         clocks.cpu = profiling_buffer->wall_clock_ns;
-         clocks.gpu_ts = tu_device_ticks_to_ns(queue->device, profiling_buffer->gpu_ticks_queued);
-         clocks.gpu_ts_offset = gpu_offset;
-      }
-      clocks = tu_perfetto_end_submit(queue, queue->device->submit_count,
-                                      start_ts, &clocks);
-      gpu_offset = clocks.gpu_ts_offset;
+      tu_perfetto_end_submit(queue, queue->device->submit_count,
+                             start_ts, &clocks);
    }
 #endif
 
@@ -1931,22 +1961,105 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
       signal_sync->timestamp = timestamp;
    }
 
-   if (u_trace_submission_data) {
-      struct tu_u_trace_submission_data *submission_data =
-         u_trace_submission_data;
-      submission_data->gpu_ts_offset = gpu_offset;
-   }
-
 fail_submit:
    if (result != VK_SUCCESS && u_trace_submission_data && !profiling_submitted) {
       mtx_lock(&queue->device->kgsl_profiling_mutex);
       tu_suballoc_bo_free(&queue->device->kgsl_profiling_suballoc,
-                          &u_trace_submission_data->kgsl_timestamp_bo);
-      u_trace_submission_data->kgsl_timestamp_bo = {};
+                          &u_trace_submission_data->kgsl.timestamp_bo);
+      u_trace_submission_data->kgsl.timestamp_bo = {};
       mtx_unlock(&queue->device->kgsl_profiling_mutex);
    }
 
    return result;
+}
+
+static int
+kgsl_read_calibrated_ts(int fd, uint64_t *ts)
+{
+   uint32_t source = KGSL_CALIBRATED_TIME_DOMAIN_DEVICE;
+   struct kgsl_read_calibrated_timestamps req = {
+      .sources = (uint64_t) (uintptr_t) &source,
+      .ts = (uint64_t) (uintptr_t) ts,
+      .count = 1,
+   };
+
+   if (safe_ioctl(fd, IOCTL_KGSL_READ_CALIBRATED_TIMESTAMPS, &req))
+      return -errno;
+
+   return 0;
+}
+
+static bool
+kgsl_time_domain(VkTimeDomainKHR domain, uint32_t *source)
+{
+   switch (domain) {
+   case VK_TIME_DOMAIN_DEVICE_KHR:
+      *source = KGSL_CALIBRATED_TIME_DOMAIN_DEVICE;
+      return true;
+   case VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR:
+      *source = KGSL_CALIBRATED_TIME_DOMAIN_MONOTONIC;
+      return true;
+   case VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR:
+      *source = KGSL_CALIBRATED_TIME_DOMAIN_MONOTONIC_RAW;
+      return true;
+   default:
+      return false;
+   }
+}
+
+/* KGSL samples all of the requested domains together in the kernel. */
+static VkResult
+kgsl_device_get_calibrated_timestamps(struct tu_device *dev,
+                                      uint32_t count,
+                                      const VkCalibratedTimestampInfoKHR *infos,
+                                      uint64_t *ts,
+                                      uint64_t *max_deviation)
+{
+   uint32_t sources[KGSL_CALIBRATED_TIME_DOMAIN_MAX];
+   uint64_t source_ts[KGSL_CALIBRATED_TIME_DOMAIN_MAX];
+   uint32_t source_idx[KGSL_CALIBRATED_TIME_DOMAIN_MAX];
+   uint32_t source_count = 0;
+
+   for (uint32_t i = 0; i < KGSL_CALIBRATED_TIME_DOMAIN_MAX; i++)
+      source_idx[i] = UINT32_MAX;
+
+   /* Sample each domain only once even if it is requested multiple times. */
+   for (uint32_t i = 0; i < count; i++) {
+      uint32_t source;
+      if (!kgsl_time_domain(infos[i].timeDomain, &source))
+         return VK_ERROR_FEATURE_NOT_PRESENT;
+
+      if (source_idx[source] == UINT32_MAX) {
+         source_idx[source] = source_count;
+         sources[source_count++] = source;
+      }
+   }
+
+   struct kgsl_read_calibrated_timestamps req = {
+      .sources = (uint64_t) (uintptr_t) sources,
+      .ts = (uint64_t) (uintptr_t) source_ts,
+      .count = source_count,
+   };
+
+   /* This may fail after system suspend until the GPU is woken up and KGSL reseeds the CX timer.
+    * It's rather awkward since Vulkan doesn't expect the call to fail for such reason,
+    * so while misleading, we return the only allowed error.
+    */
+   if (safe_ioctl(dev->fd, IOCTL_KGSL_READ_CALIBRATED_TIMESTAMPS, &req))
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   for (uint32_t i = 0; i < count; i++) {
+      uint32_t source;
+      kgsl_time_domain(infos[i].timeDomain, &source);
+      ts[i] = source_ts[source_idx[source]];
+   }
+
+   /* See vk_time_max_deviation(). */
+   uint64_t max_clock_period =
+      source_idx[KGSL_CALIBRATED_TIME_DOMAIN_DEVICE] != UINT32_MAX ? dev->vk.device_time_domain_period : 1;
+   *max_deviation = req.deviation + max_clock_period;
+
+   return VK_SUCCESS;
 }
 
 static VkResult
@@ -1965,8 +2078,7 @@ kgsl_device_finish(struct tu_device *dev)
 static int
 kgsl_device_get_gpu_timestamp(struct tu_device *dev, uint64_t *ts)
 {
-   UNREACHABLE("");
-   return 0;
+   return kgsl_read_calibrated_ts(dev->fd, ts);
 }
 
 static int
@@ -2008,14 +2120,96 @@ kgsl_device_check_status(struct tu_device *device)
    return VK_SUCCESS;
 }
 
+static void
+kgsl_device_trace_submission_complete(struct tu_device *device,
+                                      struct tu_u_trace_submission_data *u_trace_submission_data)
+{
+#if HAVE_PERFETTO
+   struct tu_suballoc_bo *bo = &u_trace_submission_data->kgsl.timestamp_bo;
+   struct kgsl_cmdbatch_profiling_buffer *profiling_buffer =
+      static_cast<struct kgsl_cmdbatch_profiling_buffer *>(tu_suballoc_bo_map(bo));
+
+   /* Initially use the current GPU timestamp offset, in case we bail early. */
+   u_trace_submission_data->gpu_ts_offset = device->perfetto.kgsl_clocks.gpu_ts_offset;
+
+   /* Bail if somehow no gpu tick data was set. */
+   if (!profiling_buffer->gpu_ticks_queued)
+      return;
+
+   /* We have submit-time samples of realtime and boottime clocks. We do another
+    * sampling here, calculate the drift, and bail if it's larger than 100us.
+    */
+   struct timespec realtime = {};
+   clock_gettime(CLOCK_REALTIME, &realtime);
+
+   struct timespec boottime = {};
+   clock_gettime(CLOCK_BOOTTIME, &boottime);
+
+   int64_t drift_ns = ((int64_t) timespec_to_nsec(&realtime) - (int64_t) timespec_to_nsec(&boottime)) -
+      ((int64_t) u_trace_submission_data->kgsl.submit.realtime_ns - (int64_t) u_trace_submission_data->kgsl.submit.boottime_ns);
+   if (std::abs(drift_ns) > 100000)
+      return;
+
+   /* The profiling buffer will contain wall-time of when the submit was queued onto
+    * the ring buffer. This value should slot between the wall-times taken just before
+    * the submission and after its completion above. Bail if it's outside of that range.
+    */
+   uint64_t queued_walltime_ns = profiling_buffer->wall_clock_s * NSEC_PER_SEC +
+      profiling_buffer->wall_clock_ns;
+   if (queued_walltime_ns < u_trace_submission_data->kgsl.submit.realtime_ns ||
+       queued_walltime_ns > timespec_to_nsec(&realtime))
+      return;
+
+   uint64_t cpu_ns = u_trace_submission_data->kgsl.submit.boottime_ns +
+      (queued_walltime_ns - u_trace_submission_data->kgsl.submit.realtime_ns);
+   if (cpu_ns > device->perfetto.kgsl_clocks.cpu) {
+      struct tu_perfetto_clocks clocks = {
+         .cpu = cpu_ns,
+         .gpu_ts = tu_device_ticks_to_ns(device, profiling_buffer->gpu_ticks_queued),
+         .gpu_ts_offset = device->perfetto.kgsl_clocks.gpu_ts_offset,
+      };
+
+      /* Throttle clock syncs by default. But also always emit if a GPU reset
+       * requires an updated timestamp offset.
+       */
+      bool emit_clock_sync = clocks.cpu >= device->perfetto.next_clock_sync_ns;
+
+      /* If the GPU timestamp went backwards, let's set up a timestamp offset that
+       * will project the current and all future GPU timestamps to where we would expect
+       * them to be given the boot-time delta.
+       */
+      if (clocks.gpu_ts < device->perfetto.kgsl_clocks.gpu_ts) {
+         clocks.gpu_ts_offset = device->perfetto.kgsl_clocks.gpu_ts_offset + device->perfetto.kgsl_clocks.gpu_ts +
+            (clocks.cpu - device->perfetto.kgsl_clocks.cpu) - clocks.gpu_ts;
+         emit_clock_sync = true;
+      }
+
+      device->perfetto.kgsl_clocks = clocks;
+      u_trace_submission_data->gpu_ts_offset = clocks.gpu_ts_offset;
+
+      if (emit_clock_sync) {
+         tu_perfetto_emit_clock_sync(&clocks);
+         device->perfetto.next_clock_sync_ns = clocks.cpu + 30000000;
+      }
+   }
+
+   /* TODO: The profiling buffer has useful timestamps that we can use to display
+    * timespans of when the submission was pending and then executing on the
+    * ring buffer.
+    */
+#endif
+}
+
 static const struct tu_knl kgsl_knl_funcs = {
       .name = "kgsl",
 
       .device_init = kgsl_device_init,
       .device_finish = kgsl_device_finish,
       .device_get_gpu_timestamp = kgsl_device_get_gpu_timestamp,
+      .device_get_calibrated_timestamps = kgsl_device_get_calibrated_timestamps,
       .device_get_suspend_count = kgsl_device_get_suspend_count,
       .device_check_status = kgsl_device_check_status,
+      .device_trace_submission_complete = kgsl_device_trace_submission_complete,
       .submitqueue_new = kgsl_submitqueue_new,
       .submitqueue_close = kgsl_submitqueue_close,
       .bo_init = kgsl_bo_init,
@@ -2118,10 +2312,14 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
       ((info.chip_id >> 16) & 0xff) * 10 +
       ((info.chip_id >>  8) & 0xff);
    device->dev_id.chip_id = info.chip_id;
+   fd_dev_check_gmem_size(&device->dev_id, info.gmem_sizebytes);
    device->gmem_size = debug_get_num_option("TU_GMEM", info.gmem_sizebytes);
    device->gmem_base = gmem_iova;
 
    device->has_raytracing = tu_kgsl_get_raytracing(fd);
+
+   uint64_t ts;
+   device->has_gpu_timestamp = kgsl_read_calibrated_ts(fd, &ts) == 0;
 
    device->submitqueue_priority_count = 1;
    
@@ -2132,7 +2330,6 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
    device->sync_types[2] = NULL;
 
    device->heap.size = tu_get_system_heap_size(device);
-   device->heap.used = 0u;
    device->heap.flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 
    device->has_set_iova = kgsl_is_memory_type_supported(
@@ -2148,8 +2345,15 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
    device->has_sparse = kgsl_is_virtual_bo_supported(fd);
    device->has_sparse_prr = device->has_sparse;
    device->has_lazy_bos = device->has_sparse;
-   get_kgsl_prop(fd, KGSL_PROP_GPU_VA64_SIZE, &device->va_size,
-                 sizeof(device->va_size));
+   if (get_kgsl_prop(fd, KGSL_PROP_GPU_VA64_SIZE, &device->va_size, sizeof(device->va_size)) != VK_SUCCESS &&
+       device->has_sparse) {
+      /* Kernels with virtual BOs but without KGSL_PROP_GPU_VA64_SIZE (e.g.
+       * 5.10 on A725) place virtual BOs in the same 256 GiB region
+       * (0x4000000000-0x8000000000) that newer kernels report. Leaving
+       * va_size at 0 would advertise sparseAddressSpaceSize = 0.
+       */
+      device->va_size = 0x4000000000ull;
+   }
    /* We don't actually use the VMA, but set a fake offset so that it doesn't
     * think we're trying to allocate 0 and assert.
     */
@@ -2196,7 +2400,7 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
    /* kgsl unfortunately hardcodes some settings for certain GPUs and doesn't
     * expose them in the uAPI so hardcode them here to match.
     */
-   if (device->dev_id.gpu_id == 663 || device->dev_id.gpu_id == 680) {
+   if (device->dev_id.gpu_id == 635 || device->dev_id.gpu_id == 663 || device->dev_id.gpu_id == 680) {
       device->ubwc_config.macrotile_mode = FDL_MACROTILE_8_CHANNEL;
    }
    if (device->dev_id.gpu_id == 663) {

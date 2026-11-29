@@ -1838,6 +1838,12 @@ DEFINE_ALIAS_FUNCTION(deepcopy_VkPhysicalDeviceShaderIntegerDotProductProperties
                       deepcopy_VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR)
 
 #endif
+#ifdef VK_KHR_pipeline_library
+void deepcopy_VkPipelineLibraryCreateInfoKHR(Allocator* alloc, VkStructureType rootType,
+                                             const VkPipelineLibraryCreateInfoKHR* from,
+                                             VkPipelineLibraryCreateInfoKHR* to);
+
+#endif
 #ifdef VK_KHR_synchronization2
 DEFINE_ALIAS_FUNCTION(deepcopy_VkMemoryBarrier2, deepcopy_VkMemoryBarrier2KHR)
 
@@ -2559,6 +2565,10 @@ void deepcopy_VkDebugMetadataGuestThreadIdGOOGLE(Allocator* alloc, VkStructureTy
 void deepcopy_VkGuestCapabilitiesGOOGLE(Allocator* alloc, VkStructureType rootType,
                                         const VkGuestCapabilitiesGOOGLE* from,
                                         VkGuestCapabilitiesGOOGLE* to);
+
+void deepcopy_VkHostPointerResolveGOOGLE(Allocator* alloc, VkStructureType rootType,
+                                         const VkHostPointerResolveGOOGLE* from,
+                                         VkHostPointerResolveGOOGLE* to);
 
 void deepcopy_VkDebugMetadataGOOGLE(Allocator* alloc, VkStructureType rootType,
                                     const VkDebugMetadataGOOGLE* from, VkDebugMetadataGOOGLE* to);

@@ -25,9 +25,10 @@
 use crate::data_type::{NumericType, PartialDataType};
 use crate::foldable::{FoldDataView, Foldable, PerCompFoldable};
 use crate::ir::*;
-use compiler::enum_as_u8::EnumAsU8;
 use compiler::float16::F16;
-use kraid_proc_macros::{EnumAsU8, FromVariants, Opcode, variants};
+use kraid_proc_macros::{FromVariants, Opcode, variants};
+use mesa_util::enum_as_u8::EnumAsU8;
+use mesa_util_proc::EnumAsU8;
 use std::cmp::Ordering;
 use std::fmt;
 use std::num::FpCategory;
@@ -788,6 +789,12 @@ impl PerCompFoldable for OpCmp {
     }
 }
 
+/// Copy is a virtual Op to copy directly bytes
+///
+/// It does not support any swizzle except for the "basic" ones, those are
+/// NONE for 32-64 bits and byte-half replications for smaller ones.  If you
+/// need to copy 2 16-bit lanes use a I32 copy with NONE swizzle, if you need
+/// swizzles use a OpSwz instead.
 #[repr(C)]
 #[derive(Clone, Opcode)]
 #[variants(dst_type in [I8, V2I8, V4I8, I16, V2I16, I32, I64])]
@@ -1542,6 +1549,40 @@ impl DisplayOp for OpFCosTable {
     }
 }
 
+fn fold_cases_fsincos(bits: u32, table_lookup: impl FnOnce(u8) -> f32) -> f32 {
+    let x = f32::from_bits(bits);
+    let sign = bits >> 31;
+    let exponent = (bits >> 23) & 0xff;
+    let exp_bias = 127;
+
+    if x.is_nan() {
+        x
+    } else if x.is_infinite() {
+        f32::NAN
+    } else if (sign, exponent) != (0, exp_bias + 19) {
+        // Only lookup numbers with 2**19 as exp
+        -0.0
+    } else {
+        table_lookup((bits & 0x3F) as u8)
+    }
+}
+
+impl Foldable for OpFCosTable {
+    fn fold(&self, _model: &dyn Model, f: &mut impl FoldDataView) {
+        let bits = f.get_src(&self.src) as u32;
+        assert!(!self.offset); // TODO: reverse-engineer
+
+        // Use f64 precision to not think about rounding, handle edge-cases
+        let dst = fold_cases_fsincos(bits, |x| match x {
+            16 => 0.0,
+            48 => -0.0,
+            _ => ((x as f64) * std::f64::consts::PI / 32.0).cos() as f32,
+        });
+
+        f.set_dst(&self.dst, dst.to_bits().into());
+    }
+}
+
 /// Performs 2^x
 #[repr(C)]
 #[derive(Clone, Opcode)]
@@ -2086,6 +2127,22 @@ impl DisplayOp for OpFSinTable {
             bool_as_mod_str!(self.offset),
             self.fmt_src(&self.src),
         )
+    }
+}
+
+impl Foldable for OpFSinTable {
+    fn fold(&self, _model: &dyn Model, f: &mut impl FoldDataView) {
+        let bits = f.get_src(&self.src) as u32;
+        assert!(!self.offset); // TODO: reverse-engineer
+
+        // Use f64 precision to not think about rounding, handle edge-cases
+        let dst = fold_cases_fsincos(bits, |x| match x {
+            0 => -0.0,
+            32 => 0.0,
+            _ => ((x as f64) * std::f64::consts::PI / 32.0).sin() as f32,
+        });
+
+        f.set_dst(&self.dst, dst.to_bits().into());
     }
 }
 
@@ -5347,6 +5404,36 @@ impl Op {
             Op::StTile(_) => true,
             Op::Store(op) => op.access != MemAccess::Force,
             Op::StCvt(op) => op.access != MemAccess::Force,
+            _ => false,
+        }
+    }
+
+    pub fn needs_discarded_threads(&self) -> bool {
+        let lod_computed = |m: TexLodMode| {
+            // TODO: implement forced delta
+            let is_forced_delta = m == TexLodMode::ComputedForceDelta
+                || m == TexLodMode::ComputedBiasForceDelta;
+            debug_assert!(!is_forced_delta);
+            matches!(m, TexLodMode::Computed | TexLodMode::ComputedBias)
+        };
+
+        match self {
+            // Texture ops have a .skip modifier which tells them to return
+            // zero in helper lanes as an optimization
+            Op::TexDual(op) => lod_computed(op.lod_mode),
+            Op::TexGradient(op) => {
+                op.coord_mode != TexGradientCoordMode::Derivative
+            }
+            Op::TexSingle(op) => lod_computed(op.lod_mode),
+            Op::VarTexBufDual(op) => lod_computed(op.lod_mode),
+            Op::VarTexBufGradient(_) => true,
+            Op::VarTexBufSingle(op) => lod_computed(op.lod_mode),
+            Op::VarTexDual(op) => lod_computed(op.lod_mode),
+            Op::VarTexGradient(_) => true,
+            Op::VarTexSingle(op) => lod_computed(op.lod_mode),
+
+            Op::Clper(_) => true,
+            Op::WMask(_) => true,
             _ => false,
         }
     }

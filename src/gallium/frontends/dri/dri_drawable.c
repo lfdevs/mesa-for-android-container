@@ -691,6 +691,8 @@ dri_flush_impl(struct dri_context *ctx,
    if (reason == __DRI2_THROTTLE_SWAPBUFFER ||
        reason == __DRI2_NOTHROTTLE_SWAPBUFFER)
       flush_flags |= ST_FLUSH_END_OF_FRAME;
+   if (flags & __DRI2_FLUSH_ASYNC)
+      flush_flags |= ST_FLUSH_ASYNC;
 
    if (request_fence_fd && screen->caps.native_fence_fd) {
       if (st->pipe->set_context_param) {

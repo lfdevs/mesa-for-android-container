@@ -2,10 +2,6 @@
 dEQP-VK.sparse_resources.buffer.ssbo.read_write.sparse_residency_non_resident_strict,Fail
 
 # VKCTS 1.4.5.3 -> 1.4.6.1 uprev
-# deqp-vk: ../src/intel/vulkan/anv_cmd_buffer.c:147: anv_create_cmd_buffer: Assertion `pool->queue_family_index < device->physical->queue.family_count' failed.
-dEQP-VK.api.fill_and_update_buffer.dedicated_alloc.fill_buffer_vk_whole_size_device_address,Crash
-
-# VKCTS 1.4.5.3 -> 1.4.6.1 uprev
 # Not entirely reliable -- which ones fail vs pass may flip around, so clear the flakes entry when it's fixed.
 dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.32x32x1,Fail
 dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.general.32x32x1_regions,Fail
@@ -23,6 +19,8 @@ dEQP-VK.drm_format_modifiers.export_import_fmt_features2.b10g11r11_ufloat_pack32
 dEQP-VK.video.encode.h265.i_p_b_13_layered_src_video_layout,Fail
 dEQP-VK.video.encode.h265.rc_cbr_layered_src_video_layout,Fail
 dEQP-VK.video.encode.h265.query_with_status_separated_src_video_layout,Fail
+dEQP-VK.video.encode.h265.intra_refresh_column_based_midway_layered_src_video_layout,Fail
+dEQP-VK.video.encode.h265.intra_refresh_any_block_based_empty_region_layered_src_video_layout,Fail
 
 # Nightly run expectations update
 dEQP-VK.video.encode.h265.i_layered_src_video_layout,Fail
@@ -49,3 +47,7 @@ dEQP-VK.video.encode.h265.resources_without_profiles_separated_src_video_layout,
 dEQP-VK.video.encode.h265.usage_separated_src_video_layout,Fail
 
 dEQP-VK.api.driver_properties.conformance_version,Fail
+
+# VKCTS 1.4.6.2 -> 1.4.7.0 uprev
+# https://gitlab.freedesktop.org/mesa/mesa/-/work_items/16182
+dEQP-VK.wsi.display.create_display_mode,Fail

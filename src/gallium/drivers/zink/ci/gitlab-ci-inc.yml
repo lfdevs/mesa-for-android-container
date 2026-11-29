@@ -211,6 +211,27 @@
     - !reference [.radv-valve-manual-rules, rules]
     - !reference [.zink-common-manual-rules, rules]
 
+.zink-radv-rusticl-valve-rules:
+  extends: .zink-radv-valve-rules
+  rules:
+    - !reference [.enforce-hw-jobs-zink-rules, rules]
+    - !reference [.enforce-hw-jobs-radv-rules, rules]
+    - !reference [.test, rules]
+    - !reference [.radv-valve-rules, rules]
+    - !reference [.zink-common-rules, rules]
+    - !reference [.rusticl-rules, rules]
+
+.zink-radv-rusticl-valve-manual-rules:
+  stage: layered-backends-nightly
+  extends: .no-auto-retry
+  rules:
+    - !reference [.enforce-hw-jobs-zink-rules, rules]
+    - !reference [.enforce-hw-jobs-radv-rules, rules]
+    - !reference [.test, rules]
+    - !reference [.radv-valve-manual-rules, rules]
+    - !reference [.zink-common-manual-rules, rules]
+    - !reference [.rusticl-manual-rules, rules]
+
 .zink-test:
   variables:
     MESA_LOADER_DRIVER_OVERRIDE: "zink"
@@ -305,8 +326,6 @@
     - .zink-test
   variables:
     DEQP_SUITE: zink-nvk
-    # Disable reporting, since DUTs don't have internet access
-    FLAKES_CHANNEL: ""
 
 .tu-zink-test-valve:
   extends:
@@ -314,8 +333,6 @@
     - .zink-test
   variables:
     VK_DRIVER: freedreno
-    # Disable reporting, since DUTs don't have internet access
-    FLAKES_CHANNEL: ""
 
 .radv-zink-test-valve:
   extends:
@@ -327,8 +344,6 @@
   variables:
     DRIVER_NAME: zink-radv
     DEQP_SUITE: zink-radv
-    # Disable reporting, since DUTs don't have internet access
-    FLAKES_CHANNEL: ""
 
 .radv-zink-test-valve-nocl:
   extends:
@@ -346,5 +361,3 @@
   variables:
     DRIVER_NAME: zink-radv
     DEQP_SUITE: zink-radv-asan
-    # Disable reporting, since DUTs don't have internet access
-    FLAKES_CHANNEL: ""

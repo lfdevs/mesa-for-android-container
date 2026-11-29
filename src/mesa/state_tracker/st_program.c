@@ -439,11 +439,16 @@ st_prepare_vertex_program(struct gl_program *prog)
    stvp->num_inputs = util_bitcount64(prog->info.inputs_read);
    stvp->vert_attrib_mask = prog->info.inputs_read;
 
-   /* Compute mapping of vertex program outputs to slots. */
+   /* Compute mapping of vertex program outputs to slots. This is only used
+    * by the draw module, which uses the raster position copy if there is one.
+    */
+   uint64_t outputs_written = prog->raster_pos_serialized_nir ?
+      stvp->raster_pos_outputs_written : prog->info.outputs_written;
+
    memset(stvp->result_to_output, ~0, sizeof(stvp->result_to_output));
    unsigned num_outputs = 0;
    for (unsigned attr = 0; attr < VARYING_SLOT_MAX; attr++) {
-      if (prog->info.outputs_written & BITFIELD64_BIT(attr))
+      if (outputs_written & BITFIELD64_BIT(attr))
          stvp->result_to_output[attr] = num_outputs++;
    }
    /* pre-setup potentially unused edgeflag output */
@@ -675,7 +680,8 @@ static const struct nir_shader_compiler_options draw_nir_options = {
 static struct nir_shader *
 get_nir_shader(struct st_context *st, struct gl_program *prog, bool is_draw)
 {
-   if ((!is_draw || !st->ctx->Const.PackedDriverUniformStorage) && prog->nir) {
+   if ((!is_draw || (!st->ctx->Const.PackedDriverUniformStorage &&
+                     !prog->raster_pos_serialized_nir)) && prog->nir) {
       nir_shader *nir = prog->nir;
 
       if (nir->info.stage == MESA_SHADER_VERTEX)
@@ -694,7 +700,10 @@ get_nir_shader(struct st_context *st, struct gl_program *prog, bool is_draw)
    const struct nir_shader_compiler_options *options =
       is_draw ? &draw_nir_options : st->screen->nir_options[prog->info.stage];
 
-   if (is_draw && st->ctx->Const.PackedDriverUniformStorage) {
+   if (is_draw && prog->raster_pos_serialized_nir) {
+      blob_reader_init(&blob_reader, prog->raster_pos_serialized_nir,
+                       prog->raster_pos_serialized_nir_size);
+   } else if (is_draw && st->ctx->Const.PackedDriverUniformStorage) {
       assert(prog->base_serialized_nir);
       blob_reader_init(&blob_reader, prog->base_serialized_nir, prog->base_serialized_nir_size);
    } else {
@@ -702,6 +711,38 @@ get_nir_shader(struct st_context *st, struct gl_program *prog, bool is_draw)
       blob_reader_init(&blob_reader, prog->serialized_nir, prog->serialized_nir_size);
    }
    return nir_deserialize(NULL, options, &blob_reader);
+}
+
+static bool
+drop_clip_dist_store(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_store_output &&
+       intr->intrinsic != nir_intrinsic_store_per_vertex_output)
+      return false;
+
+   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+   if (sem.location != VARYING_SLOT_CLIP_DIST0 &&
+       sem.location != VARYING_SLOT_CLIP_DIST1)
+      return false;
+
+   nir_instr_remove(&intr->instr);
+   return true;
+}
+
+static bool
+drop_clip_dist(nir_shader *nir)
+{
+   assert(nir->info.io_lowered);
+
+   bool progress = nir_shader_intrinsics_pass(nir, drop_clip_dist_store,
+                                              nir_metadata_control_flow, NULL);
+   if (progress) {
+      nir->info.outputs_written &=
+         ~(VARYING_BIT_CLIP_DIST0 | VARYING_BIT_CLIP_DIST1);
+      nir->info.clip_distance_array_size = 0;
+   }
+
+   return progress;
 }
 
 static void
@@ -855,6 +896,11 @@ st_create_common_variant(struct st_context *st,
       finalize = true;
    }
 
+   if (key->drop_clip_dist) {
+      assert(!options->unify_interfaces);
+      NIR_PASS(finalize, state.ir.nir, drop_clip_dist);
+   }
+
    if (!st->screen->caps.gl_clamp &&
          (key->gl_clamp[0] || key->gl_clamp[1] || key->gl_clamp[2])) {
       nir_lower_tex_options tex_opts = {0};
@@ -970,12 +1016,13 @@ st_get_common_variant(struct st_context *st,
    if (!v) {
       if (prog->variants != NULL) {
          _mesa_perf_debug(st->ctx, MESA_DEBUG_SEVERITY_MEDIUM,
-                          "Compiling %s shader variant (%s%s%s%s%s%s)",
+                          "Compiling %s shader variant (%s%s%s%s%s%s%s)",
                           _mesa_shader_stage_to_string(prog->info.stage),
                           key->passthrough_edgeflags ? "edgeflags," : "",
                           key->clamp_color ? "clamp_color," : "",
                           key->export_point_size ? "point_size," : "",
                           key->lower_ucp ? "ucp," : "",
+                          key->drop_clip_dist ? "drop_clip_dist," : "",
                           key->is_draw_shader ? "draw," : "",
                           key->gl_clamp[0] || key->gl_clamp[1] || key->gl_clamp[2] ? "GL_CLAMP," : "");
       }
@@ -987,9 +1034,12 @@ st_get_common_variant(struct st_context *st,
 
          if (prog->info.stage == MESA_SHADER_VERTEX) {
             struct gl_vertex_program *vp = (struct gl_vertex_program *)prog;
+            uint32_t attrib_mask =
+               key->is_draw_shader && prog->raster_pos_serialized_nir ?
+                  vp->raster_pos_attrib_mask : vp->vert_attrib_mask;
 
             v->vert_attrib_mask =
-               vp->vert_attrib_mask |
+               attrib_mask |
                (key->passthrough_edgeflags ? VERT_BIT_EDGEFLAG : 0);
          }
 
@@ -1064,6 +1114,55 @@ st_translate_fragment_program(struct st_context *st,
    }
 
    return true;
+}
+
+/**
+ * Lower the sampling of the external samplers in key to their YUV planes.
+ */
+void
+st_nir_lower_external_samplers(nir_shader *nir,
+                               const struct st_external_sampler_key *key)
+{
+   nir_lower_tex_options options = {0};
+   options.lower_y_uv_external = key->lower_semi_planar;
+   options.lower_y_vu_external = key->lower_semi_planar_vu;
+   options.lower_y_u_v_external = key->lower_planar;
+   options.lower_xy_uxvx_external = key->lower_xy_uxvx;
+   options.lower_xy_vxux_external = key->lower_xy_vxux;
+   options.lower_yx_xuxv_external = key->lower_yx_xuxv;
+   options.lower_yx_xvxu_external = key->lower_yx_xvxu;
+   options.lower_ayuv_external = key->lower_ayuv;
+   options.lower_xyuv_external = key->lower_xyuv;
+   options.lower_yuv_external = key->lower_yuv;
+   options.lower_yu_yv_external = key->lower_yu_yv;
+   options.lower_yv_yu_external = key->lower_yv_yu;
+   options.lower_y41x_external = key->lower_y41x;
+   options.lower_sx10_external = key->lower_sx10;
+   options.lower_sx12_external = key->lower_sx12;
+   options.yuv_msb_aligned_external = key->yuv_msb_aligned;
+   options.bt709_external = key->bt709;
+   options.bt2020_external = key->bt2020;
+   options.yuv_full_range_external = key->yuv_full_range;
+   options.bypass_csc_external = key->external_y2y;
+   NIR_PASS(_, nir, nir_lower_tex, &options);
+}
+
+/**
+ * Move the samples of the extra planes that st_nir_lower_external_samplers
+ * adds to the sampler slots that st_add_yuv_plane_views gives their views,
+ * taken from free_slots in the same order. Runs once the bindings of the
+ * sampler variables are final.
+ */
+void
+st_nir_lower_external_sampler_planes(nir_shader *nir,
+                                     const struct st_external_sampler_key *key,
+                                     unsigned free_slots)
+{
+   NIR_PASS(_, nir, st_nir_lower_tex_src_plane, free_slots,
+            key->lower_semi_planar | key->lower_semi_planar_vu |
+               key->lower_xy_uxvx | key->lower_xy_vxux |
+               key->lower_yx_xuxv | key->lower_yx_xvxu,
+            key->lower_planar);
 }
 
 static struct st_fp_variant *
@@ -1220,8 +1319,9 @@ st_create_fp_variant(struct st_context *st,
 
    bool need_lower_tex_src_plane = false;
 
-   if (unlikely(key->external.lower_nv12 || key->external.lower_nv21 ||
-                  key->external.lower_iyuv ||
+   if (unlikely(key->external.lower_semi_planar ||
+                  key->external.lower_semi_planar_vu ||
+                  key->external.lower_planar ||
                   key->external.lower_xy_uxvx || key->external.lower_yx_xuxv ||
                   key->external.lower_yx_xvxu || key->external.lower_xy_vxux ||
                   key->external.lower_ayuv || key->external.lower_xyuv ||
@@ -1232,27 +1332,7 @@ st_create_fp_variant(struct st_context *st,
       st_nir_lower_samplers(st->screen, state.ir.nir,
                               fp->shader_program, fp);
 
-      nir_lower_tex_options options = {0};
-      options.lower_y_uv_external = key->external.lower_nv12;
-      options.lower_y_vu_external = key->external.lower_nv21;
-      options.lower_y_u_v_external = key->external.lower_iyuv;
-      options.lower_xy_uxvx_external = key->external.lower_xy_uxvx;
-      options.lower_xy_vxux_external = key->external.lower_xy_vxux;
-      options.lower_yx_xuxv_external = key->external.lower_yx_xuxv;
-      options.lower_yx_xvxu_external = key->external.lower_yx_xvxu;
-      options.lower_ayuv_external = key->external.lower_ayuv;
-      options.lower_xyuv_external = key->external.lower_xyuv;
-      options.lower_yuv_external = key->external.lower_yuv;
-      options.lower_yu_yv_external = key->external.lower_yu_yv;
-      options.lower_yv_yu_external = key->external.lower_yv_yu;
-      options.lower_y41x_external = key->external.lower_y41x;
-      options.lower_sx10_external = key->external.lower_sx10;
-      options.lower_sx12_external = key->external.lower_sx12;
-      options.bt709_external = key->external.bt709;
-      options.bt2020_external = key->external.bt2020;
-      options.yuv_full_range_external = key->external.yuv_full_range;
-      options.bypass_csc_external = key->external.external_y2y;
-      NIR_PASS(_, state.ir.nir, nir_lower_tex, &options);
+      st_nir_lower_external_samplers(state.ir.nir, &key->external);
       finalize = true;
       need_lower_tex_src_plane = true;
    }
@@ -1262,12 +1342,8 @@ st_create_fp_variant(struct st_context *st,
 
    /* This pass needs to happen *after* nir_lower_sampler */
    if (unlikely(need_lower_tex_src_plane)) {
-      NIR_PASS(_, state.ir.nir, st_nir_lower_tex_src_plane,
-                  ~fp->SamplersUsed,
-                  key->external.lower_nv12 | key->external.lower_nv21 |
-                     key->external.lower_xy_uxvx | key->external.lower_xy_vxux |
-                     key->external.lower_yx_xuxv | key->external.lower_yx_xvxu,
-                  key->external.lower_iyuv);
+      st_nir_lower_external_sampler_planes(state.ir.nir, &key->external,
+                                           ~fp->SamplersUsed);
       finalize = true;
    }
 
@@ -1556,6 +1632,20 @@ st_serialize_nir(struct gl_program *prog)
       nir_serialize(&blob, prog->nir, false);
       blob_finish_get_buffer(&blob, &prog->serialized_nir, &size);
       prog->serialized_nir_size = size;
+   }
+}
+
+void
+st_serialize_raster_pos_nir(struct gl_program *prog, nir_shader *nir)
+{
+   if (!prog->raster_pos_serialized_nir) {
+      struct blob blob;
+      size_t size;
+
+      blob_init(&blob);
+      nir_serialize(&blob, nir, false);
+      blob_finish_get_buffer(&blob, &prog->raster_pos_serialized_nir, &size);
+      prog->raster_pos_serialized_nir_size = size;
    }
 }
 
