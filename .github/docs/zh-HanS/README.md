@@ -25,9 +25,9 @@ Forked From [Mesa - The 3D Graphics Library](https://gitlab.freedesktop.org/mesa
 | :-: | :-: | :-: | :-: |
 | **Adreno 660** | ✔️支持 | ✔️支持 | ✔️支持 |
 | **Adreno 710/720/722/730/732/735/740/750** | ✔️支持 | ✔️支持 | ✔️支持 |
-| **Adreno 810/829/830/840** | ✔️支持 | ✔️支持 | ✔️支持 |
+| **Adreno 810/825/829/830/840** | ✔️支持 | ✔️支持 | ✔️支持 |
 
-实验性支持：**Adreno 825**（by [**whitebelyash**](https://github.com/whitebelyash)）、**Adreno 850**
+实验性支持：**Adreno 845/850**
 
 ## 安装
 

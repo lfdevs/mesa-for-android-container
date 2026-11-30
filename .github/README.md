@@ -25,9 +25,9 @@ This section only displays GPU models confirmed to be supported through actual t
 | :-: | :-: | :-: | :-: |
 | **Adreno 660** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
 | **Adreno 710/720/722/730/732/735/740/750** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
-| **Adreno 810/829/830/840** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
+| **Adreno 810/825/829/830/840** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
 
-Experimental support: **Adreno 825** (by [**whitebelyash**](https://github.com/whitebelyash)), **Adreno 850**
+Experimental support: **Adreno 845/850**
 
 ## Installation
 
