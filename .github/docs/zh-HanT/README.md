@@ -15,7 +15,7 @@ Forked From [Mesa - The 3D Graphics Library](https://gitlab.freedesktop.org/mesa
 - 對於部分 Adreno 6xx/7xx/8xx GPU，OpenGL、OpenGL ES、Vulkan 均可直接使用 Freedreno 驅動程式，不再需要透過 Zink 進行圖形 API 呼叫轉換，大幅提升了 GPU 的利用效率。
 - 僅編譯與絕大多數 Android 裝置相關的驅動程式，以縮小套件體積。
 - 支援使用 [Termux:X11](https://github.com/termux/termux-x11)、[Anland](https://github.com/superturtlee/anland) 和 [Anland: Termux](https://github.com/lfdevs/anland-termux) 作為顯示服務。
-- 支援透過 [Termux:VA](https://github.com/lfdevs/termux-va) 進行硬體影片解碼與編碼，可依照此指南進行嘗試：[Termux:VA User Guide](https://github.com/lfdevs/termux-va/blob/main/doc/user-guide.md)
+- 支援透過 [Termux:VA](https://github.com/lfdevs/termux-va)（非官方）進行硬體影片解碼與編碼，可依照此指南進行嘗試：[Termux:VA User Guide](https://github.com/lfdevs/termux-va/blob/main/doc/user-guide.md)
 
 ## 相容性
 

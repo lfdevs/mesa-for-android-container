@@ -15,7 +15,7 @@ A [Mesa](https://gitlab.freedesktop.org/mesa/mesa) build for containers on Andro
 - For some Adreno 6xx/7xx/8xx GPUs, the Freedreno driver can be used for OpenGL, OpenGL ES, and Vulkan, eliminating the need for Zink for graphics API call translation and significantly improving GPU utilization.
 - Only drivers relevant to the vast majority of Android devices are compiled to reduce the package size.
 - Supports using [Termux:X11](https://github.com/termux/termux-x11), [Anland](https://github.com/superturtlee/anland), and [Anland: Termux](https://github.com/lfdevs/anland-termux) as display services.
-- Supports hardware video decoding and encoding through [Termux:VA](https://github.com/lfdevs/termux-va). You can follow this guide to try it out: [Termux:VA User Guide](https://github.com/lfdevs/termux-va/blob/main/doc/user-guide.md)
+- Supports hardware video decoding and encoding through [Termux:VA](https://github.com/lfdevs/termux-va) (unofficial). You can follow this guide to try it out: [Termux:VA User Guide](https://github.com/lfdevs/termux-va/blob/main/doc/user-guide.md)
 
 ## Compatibility
 
