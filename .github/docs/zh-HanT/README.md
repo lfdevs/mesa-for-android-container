@@ -27,7 +27,7 @@ Forked From [Mesa - The 3D Graphics Library](https://gitlab.freedesktop.org/mesa
 | **Adreno 710/720/722/730/732/735/740/750** | ✔️支援 | ✔️支援 | ✔️支援 |
 | **Adreno 810/825/829/830/840** | ✔️支援 | ✔️支援 | ✔️支援 |
 
-實驗性支援：**Adreno 845/850**
+實驗性支援：Adreno 845/850、**Mali GPU**（[指南](https://github.com/lfdevs/mesa-for-android-container/discussions/132)）
 
 ## 安裝
 

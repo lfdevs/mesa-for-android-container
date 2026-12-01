@@ -27,7 +27,7 @@ This section only displays GPU models confirmed to be supported through actual t
 | **Adreno 710/720/722/730/732/735/740/750** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
 | **Adreno 810/825/829/830/840** | ✔️ Supported | ✔️ Supported | ✔️ Supported |
 
-Experimental support: **Adreno 845/850**
+Experimental support: Adreno 845/850, **Mali GPU** ([Guide](https://github.com/lfdevs/mesa-for-android-container/discussions/132))
 
 ## Installation
 
