@@ -1,0 +1,109 @@
+These patches are from an unmerged upstream MR: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45384
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 82a3493e4b2..8155fab48b2 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -498,6 +498,8 @@ struct fd_dev_info {
+       uint32_t max_texel_buffer_range_elements;
+       uint32_t max_storage_buffer_range_bytes;
+ 
++      bool has_fdm_offset_gmem_clamping_disable;
++
+       /* There seems to be a HW bug where a dummy prefetch sam.s2en always
+        * reads its src2 from fiber 0. This may cause faults when fiber 0 is a
+        * helper and helpers are disabled. We work around this by keeping
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 3fc0553793a..6cdbbb94370 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1530,6 +1530,15 @@ a8xx_base_raw_magic_regs = [
+         [A6XXRegs.REG_A8XX_PC_MODE_CNTL,    0x00003f00],
+     ]
+ 
++a8xx_rb_fdm_raw_magic_regs = a8xx_base_raw_magic_regs + [
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 0, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 1, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 2, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 3, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 4, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 5, 0x00000000],
++    ]
++
+ a8xx_gen1 = GPUProps(
+         reg_size_vec4 = 96,
+         sysmem_ccu_color_cache_fraction = CCUColorCacheFraction.FULL.value,
+@@ -1761,10 +1770,14 @@ add_gpus([
+         GPUId(chip_id=0x44051401, name="Adreno (TM) 850"), # DRM/MSM
+         GPUId(chip_id=0xffff44051401, name="Adreno (TM) 850"), # DRM/MSM fuse fallback
+         GPUId(chip_id=0xffff44051431, name="Adreno (TM) 850"), # KGSL
++        GPUId(chip_id=0xffff44041430, name="Adreno (TM) 845"), # KGSL
+     ], A6xxGPUInfo(
+         CHIP.A8XX,
+         [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen2,
+-         GPUProps(shading_rate_matches_vk = True)],
++         GPUProps(
++             shading_rate_matches_vk = True,
++             has_fdm_offset_gmem_clamping_disable = True,
++         )],
+         num_ccu = 6,
+         num_slices = 3,
+         tile_align_w = 96,
+@@ -1775,8 +1788,7 @@ add_gpus([
+         cs_shared_mem_size = 32 * 1024,
+         wave_granularity = 2,
+         fibers_per_sp = 128 * 2 * 16,
+-        highest_bank_bit = 16,
+-        raw_magic_regs = a8xx_base_raw_magic_regs,
++        raw_magic_regs = a8xx_rb_fdm_raw_magic_regs,
+     ))
+ 
+ if __name__ == "__main__":
+diff --git a/src/freedreno/registers/adreno/a6xx.xml b/src/freedreno/registers/adreno/a6xx.xml
+index f5079fc4e1a..2171d3d003a 100644
+--- a/src/freedreno/registers/adreno/a6xx.xml
++++ b/src/freedreno/registers/adreno/a6xx.xml
+@@ -1347,8 +1347,9 @@ by a particular renderpass/blit.
+ 	</reg32>
+ 
+ 	<bitset name="a8xx_bin_size" inline="yes">
+-		<bitfield name="BINW" low="0" high="9" shr="5" type="uint"/>
+-		<bitfield name="BINH" low="16" high="26" shr="4" type="uint"/>
++		<bitfield name="BINW"          low="0"  high="9"  shr="5" type="uint"/>
++		<bitfield name="BINH"          low="16" high="26" shr="4" type="uint"/>
++		<bitfield name="FDM_OFFSET_EN" low="31" high="31" type="boolean"/>
+ 	</bitset>
+ 
+ 	<reg32 offset="0x0c02" name="VSC_BIN_SIZE" type="a8xx_bin_size" usage="cmd" variants="A8XX"/>
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 734d4d37950..78d2026ed95 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -1005,6 +1005,7 @@ struct tu_bin_size_params {
+    enum a6xx_lrz_feedback_mask lrz_feedback_zmode_mask;
+    bool force_lrz_dis;
+    bool cons_vis_in_binning;
++   bool fdm_offset_en;
+ };
+ 
+ template <chip CHIP>
+@@ -1035,7 +1036,8 @@ tu6_emit_bin_size(struct tu_cs *cs,
+    if (CHIP >= A8XX) {
+       tu_crb crb = cs->crb(13);
+ 
+-      crb.add(TPL1_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h));
++      crb.add(TPL1_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h,
++                                  .fdm_offset_en = p.fdm_offset_en));
+       crb.add(TPL1_A2D_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h));
+       crb.add(SP_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h));
+ 
+@@ -1578,6 +1580,9 @@ tu6_emit_bin_size_gmem(struct tu_cmd_buffer *cmd,
+                   LRZ_FEEDBACK_EARLY_Z_LATE_Z)
+                : LRZ_FEEDBACK_NONE,
+          .force_lrz_dis = CHIP >= A7XX && disable_lrz,
++         .fdm_offset_en =
++            phys_dev->info->props.has_fdm_offset_gmem_clamping_disable &&
++            tu_enable_fdm_offset(cmd),
+       });
+ 
+ }
