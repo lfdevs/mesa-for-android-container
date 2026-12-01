@@ -2212,7 +2212,7 @@ jobs:
           protocol_version = wrap_version.group(1)
           protocol_hash = "sha256-" + base64.b64encode(bytes.fromhex(wrap_hash.group(1))).decode()
 
-          protocols = Path.home() / "nixpkgs/pkgs/development/libraries/wayland/protocols.nix"
+          protocols = Path.home() / "nixpkgs/pkgs/by-name/wa/wayland-protocols/package.nix"
           text = protocols.read_text()
           text = replace(text, r'  version = ".*?";', f'  version = "{protocol_version}";')
           text = replace(text, r'    hash = "sha256-.*?";', f'    hash = "{protocol_hash}";')
