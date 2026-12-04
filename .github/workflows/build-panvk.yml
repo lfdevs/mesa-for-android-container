@@ -35,9 +35,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-debian-trixie-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-debian-trixie-
 
       - name: Configure ccache
         run: |
@@ -113,7 +113,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-debian-trixie-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -156,9 +156,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-debian-testing-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-debian-testing-
 
       - name: Configure ccache
         run: |
@@ -234,7 +234,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-debian-testing-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -274,9 +274,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-runner-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-noble-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-runner-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-noble-
 
       - name: Configure ccache
         run: |
@@ -353,7 +353,7 @@ jobs:
         if: always()
         with:
           path: ~/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-runner-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-noble-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -398,9 +398,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-resolute-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-resolute-
 
       - name: Configure ccache
         run: |
@@ -480,7 +480,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-resolute-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -523,9 +523,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-rolling-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-rolling-
 
       - name: Configure ccache
         run: |
@@ -604,7 +604,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-ubuntu-rolling-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -648,9 +648,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-43-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-43-
 
       - name: Configure ccache
         run: |
@@ -726,7 +726,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-43-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -770,9 +770,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-44-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-44-
 
       - name: Configure ccache
         run: |
@@ -848,7 +848,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-44-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -892,9 +892,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-45-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-45-
 
       - name: Configure ccache
         run: |
@@ -970,7 +970,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-fedora-45-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -1034,9 +1034,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-archlinux-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-archlinux-
 
       - name: Configure ccache
         run: |
@@ -1112,7 +1112,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-archlinux-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -1165,9 +1165,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-void-linux-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-void-linux-
 
       - name: Configure ccache
         run: |
@@ -1239,7 +1239,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-void-linux-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -1272,9 +1272,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-alpine-324-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-alpine-324-
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -1371,7 +1371,7 @@ jobs:
         if: always()
         with:
           path: ~/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-alpine-324-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -1402,9 +1402,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-opensuse-tumbleweed-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-opensuse-tumbleweed-
 
       - name: Configure ccache
         run: |
@@ -1480,7 +1480,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-opensuse-tumbleweed-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -1524,9 +1524,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-deepin-crimson-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-deepin-crimson-
 
       - name: Configure ccache
         run: |
@@ -1602,7 +1602,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-deepin-crimson-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -1644,9 +1644,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-aosc-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-aosc-
 
       - name: Configure ccache
         run: |
@@ -1722,7 +1722,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-aosc-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
@@ -2024,9 +2024,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-steamos-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+            ccache-panvk-${{ runner.os }}-${{ runner.arch }}-steamos-
 
       - name: Configure ccache
         run: |
@@ -2102,7 +2102,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-panvk-${{ runner.os }}-${{ runner.arch }}-steamos-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package PanVK
         shell: bash
