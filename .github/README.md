@@ -81,7 +81,7 @@ Currently, the "Direct Extraction" way supports the following Linux distribution
 | openSUSE Tumbleweed | `opensuse_tumbleweed_arm64` | |
 | deepin 25 | `deepin_crimson_arm64` | |
 | AOSC OS | `aosc_arm64` | |
-| NixOS | `nixos_arm64` | Currently NixOS 26.11 |
+| NixOS 26.11 | `nixos-zokor_arm64` | |
 | SteamOS | `steamos_arm64` | Builds use the [`main` branch](https://holo-packages.steamos.cloud/archlinux-deckard/archlinux/main/) of the package repository |
 
 1. Go to the [latest Release](https://github.com/lfdevs/mesa-for-android-container/releases/latest) and download the installation package. Please note the Linux distribution suffix in the filename, such as `debian_trixie_arm64`. You can only install the package that matches your distribution.

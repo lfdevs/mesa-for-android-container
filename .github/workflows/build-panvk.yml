@@ -1747,7 +1747,7 @@ jobs:
             sha256sums.txt
           retention-days: 90
 
-  nixos:
+  nixos-zokor:
     runs-on: ubuntu-26.04-arm
 
     steps:
@@ -1778,12 +1778,12 @@ jobs:
           if [[ "$source_ref" =~ ^panvk-.*-devel-([0-9]{8}(-r[0-9]+)?)$ ]]; then
             build_date="${BASH_REMATCH[1]}"
           fi
-          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${build_date}_nixos_arm64" >> "$GITHUB_ENV"
+          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${build_date}_nixos-zokor_arm64" >> "$GITHUB_ENV"
 
       - name: Configure nixpkgs Mesa
         shell: bash
         run: |
-          export MESA_VERSION="${MESA_RELEASE_NAME_SUFFIX%_nixos_arm64}"
+          export MESA_VERSION="${MESA_RELEASE_NAME_SUFFIX%_nixos-zokor_arm64}"
           python3 <<'PY'
           import os
           from pathlib import Path
@@ -2146,7 +2146,7 @@ jobs:
       - opensuse-tumbleweed
       - deepin-crimson
       - aosc
-      - nixos
+      - nixos-zokor
       - steamos
     runs-on: ubuntu-26.04-arm
 

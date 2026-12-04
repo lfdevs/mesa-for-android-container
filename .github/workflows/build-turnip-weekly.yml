@@ -2002,7 +2002,7 @@ jobs:
             ~/mesa-for-android-container/sha256sums.txt
           retention-days: 90
 
-  nixos:
+  nixos-zokor:
     needs: prepare-source
     runs-on: ubuntu-26.04-arm
 
@@ -2035,12 +2035,12 @@ jobs:
           cd ~/mesa-for-android-container
           version=$(grep -v '^[[:space:]]*$' VERSION | head -n1)
           build_date=$(TZ=Asia/Shanghai date +%Y%m%d)
-          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${build_date}_nixos_arm64" >> "$GITHUB_ENV"
+          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${build_date}_nixos-zokor_arm64" >> "$GITHUB_ENV"
 
       - name: Configure nixpkgs Mesa
         shell: bash
         run: |
-          export MESA_VERSION="${MESA_RELEASE_NAME_SUFFIX%_nixos_arm64}"
+          export MESA_VERSION="${MESA_RELEASE_NAME_SUFFIX%_nixos-zokor_arm64}"
           python3 <<'PY'
           import base64
           import os
@@ -2417,7 +2417,7 @@ jobs:
       - opensuse-tumbleweed
       - deepin-crimson
       - aosc
-      - nixos
+      - nixos-zokor
       - steamos
     runs-on: ubuntu-24.04-arm
 
