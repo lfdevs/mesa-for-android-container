@@ -654,7 +654,10 @@ jobs:
         shell: bash
         run: |
           export CCACHE_DIR=/root/.ccache
-          export LLVM_CONFIG=/usr/lib/llvm-21/bin/llvm-config
+          LLVM_CONFIG="$(find /usr/lib -maxdepth 3 -path '/usr/lib/llvm-*/bin/llvm-config' -type f | sort -V | tail -n 1)"
+          test -x "$LLVM_CONFIG"
+          export LLVM_CONFIG
+          echo "Using LLVM_CONFIG=$LLVM_CONFIG"
           echo "Building Mesa..."
           cd ~/mesa-for-android-container
           meson setup build/ \
