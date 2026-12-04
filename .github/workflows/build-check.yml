@@ -27,9 +27,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-debian-trixie-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-debian-trixie-
 
       - name: Configure ccache
         run: |
@@ -90,7 +90,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-debian-trixie-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -133,9 +133,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-debian-testing-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-debian-testing-
 
       - name: Configure ccache
         run: |
@@ -196,7 +196,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-debian-testing-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -236,9 +236,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-runner-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-noble-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-runner-
+            ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-noble-
 
       - name: Configure ccache
         run: |
@@ -300,7 +300,7 @@ jobs:
         if: always()
         with:
           path: ~/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-runner-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-noble-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -313,113 +313,6 @@ jobs:
           sudo chown $USER:$(id -gn) mesa_${MESA_RELEASE_NAME_SUFFIX}.tar.gz
           chmod 644 mesa_${MESA_RELEASE_NAME_SUFFIX}.tar.gz
           sudo rm -rf /tmp/mesa-install-tmp
-          echo "Calculating sha256 checksums..."
-          find . -maxdepth 1 \( -name "*.tar.gz" \) -type f -printf "%P\0" | xargs -0 sha256sum | sort -k2 > sha256sums.txt
-          cat sha256sums.txt && echo
-          echo "Packaging completed successfully!"
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: mesa_${{ env.MESA_RELEASE_NAME_SUFFIX }}
-          path: |
-            ~/mesa-for-android-container/*.tar.gz
-            ~/mesa-for-android-container/sha256sums.txt
-          retention-days: 90
-
-  ubuntu-questing:
-    runs-on: ubuntu-24.04-arm
-    container:
-      image: ubuntu:questing
-      options: --privileged --user root
-
-    steps:
-      - name: Install dependencies
-        run: |
-          sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-          apt update
-          apt build-dep -y mesa
-          apt install -y git ccache libxfixes-dev libarchive-dev
-
-      - name: Cache ccache
-        uses: actions/cache@v5
-        with:
-          path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Configure ccache
-        run: |
-          export CCACHE_DIR=/root/.ccache
-          ccache --max-size=2G
-          ccache --show-config
-          ccache --zero-stats
-          ccache --show-stats
-
-      - name: Clone repository
-        run: |
-          cd ~
-          git config --global user.email "actions@github.com"
-          git config --global user.name "GitHub Actions"
-          git clone -b ${{ github.event.pull_request.head.ref }} --depth 1 ${{ github.event.pull_request.head.repo.html_url }}.git mesa-for-android-container
-
-      - name: Set release name suffix
-        shell: bash
-        run: |
-          cd ~/mesa-for-android-container
-          version=$(grep -v '^[[:space:]]*$' VERSION | head -n1)
-          short_hash=$(git rev-parse --short HEAD)
-          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${short_hash}_ubuntu_questing_arm64" >> "$GITHUB_ENV"
-
-      - name: Build Mesa
-        shell: bash
-        run: |
-          export CCACHE_DIR=/root/.ccache
-          export LLVM_CONFIG=/usr/lib/llvm-20/bin/llvm-config
-          echo "Building Mesa..."
-          cd ~/mesa-for-android-container
-          meson setup build/ \
-            --prefix=/usr \
-            -Dplatforms=x11,wayland \
-            -Dgallium-drivers=freedreno,zink,virgl,llvmpipe \
-            -Dgallium-va=enabled \
-            -Dtermux-va-bridge=enabled \
-            -Dtermux-va-wayland-shim=enabled \
-            -Dvideo-codecs=all \
-            -Dgallium-mediafoundation=disabled \
-            -Dvulkan-drivers=freedreno \
-            -Dvulkan-layers= \
-            -Degl=enabled \
-            -Dgles2=enabled \
-            -Dglvnd=enabled \
-            -Dglx=dri \
-            -Dlibunwind=disabled \
-            -Dintel-rt=disabled \
-            -Dmicrosoft-clc=disabled \
-            -Dvalgrind=disabled \
-            -Dgles1=disabled \
-            -Dfreedreno-kmds=kgsl \
-            -Dbuildtype=release
-          ninja -C build/
-          echo "Mesa build completed successfully!"
-
-      - name: Save ccache
-        uses: actions/cache/save@v5
-        if: always()
-        with:
-          path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Package Mesa
-        shell: bash
-        run: |
-          echo "Packaging Mesa..."
-          cd ~/mesa-for-android-container
-          mkdir /tmp/mesa-install-tmp
-          DESTDIR=/tmp/mesa-install-tmp meson install -C build/
-          tar -zcvf mesa_${MESA_RELEASE_NAME_SUFFIX}.tar.gz -C /tmp/mesa-install-tmp .
-          rm -rf /tmp/mesa-install-tmp
           echo "Calculating sha256 checksums..."
           find . -maxdepth 1 \( -name "*.tar.gz" \) -type f -printf "%P\0" | xargs -0 sha256sum | sort -k2 > sha256sums.txt
           cat sha256sums.txt && echo
@@ -452,9 +345,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-resolute-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-resolute-
 
       - name: Configure ccache
         run: |
@@ -519,7 +412,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-resolute-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -562,9 +455,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-rolling-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-rolling-
 
       - name: Configure ccache
         run: |
@@ -629,7 +522,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-ubuntu-rolling-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -688,9 +581,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-archlinux-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-archlinux-
 
       - name: Configure ccache
         run: |
@@ -751,7 +644,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-archlinux-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -795,9 +688,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-fedora-43-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-fedora-43-
 
       - name: Configure ccache
         run: |
@@ -858,7 +751,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-fedora-43-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -902,9 +795,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-fedora-44-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-fedora-44-
 
       - name: Configure ccache
         run: |
@@ -965,7 +858,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-fedora-44-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -1009,9 +902,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-fedora-45-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-fedora-45-
 
       - name: Configure ccache
         run: |
@@ -1072,7 +965,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-fedora-45-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -1129,9 +1022,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-void-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-void-linux-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-void-
+            ccache-${{ runner.os }}-${{ runner.arch }}-void-linux-
 
       - name: Configure ccache
         run: |
@@ -1192,7 +1085,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-void-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-void-linux-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -1225,9 +1118,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-alpine-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-alpine-324-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-alpine-
+            ccache-${{ runner.os }}-${{ runner.arch }}-alpine-324-
 
       - name: Clone repository
         run: |
@@ -1309,7 +1202,113 @@ jobs:
         if: always()
         with:
           path: ~/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-alpine-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-alpine-324-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: mesa_${{ env.MESA_RELEASE_NAME_SUFFIX }}
+          path: |
+            ~/mesa-for-android-container/*.tar.gz
+            ~/mesa-for-android-container/sha256sums.txt
+          retention-days: 90
+
+  alpine-325:
+    runs-on: ubuntu-26.04-arm
+
+    steps:
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-alpine-325-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ runner.arch }}-alpine-325-
+
+      - name: Clone repository
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO_URL: ${{ github.event.pull_request.head.repo.html_url }}
+        run: |
+          cd ~
+          git config --global user.email "actions@github.com"
+          git config --global user.name "GitHub Actions"
+          git clone -b "$HEAD_REF" --depth 1 "${HEAD_REPO_URL}.git" mesa-for-android-container
+
+      - name: Set release name suffix
+        shell: bash
+        run: |
+          cd ~/mesa-for-android-container
+          version=$(grep -v '^[[:space:]]*$' VERSION | head -n1)
+          short_hash=$(git rev-parse --short HEAD)
+          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${short_hash}_alpine_3.25_arm64" >> "$GITHUB_ENV"
+
+      - name: Build and Package Mesa in Alpine Container
+        run: |
+          mkdir -p ~/.ccache
+          docker run --privileged --rm \
+            -v /home/runner/mesa-for-android-container:/mesa-for-android-container \
+            -v /home/runner/.ccache:/root/.ccache \
+            -e CCACHE_DIR=/root/.ccache \
+            -e MESA_RELEASE_NAME_SUFFIX=${{ env.MESA_RELEASE_NAME_SUFFIX }} \
+            alpine:3.25 \
+            sh -c "
+              apk update && \
+              apk add --no-cache \
+                bash build-base git ccache ninja pkgconfig \
+                libxcb-dev libxext-dev libarchive-dev libffi-dev tar \
+                libdrm-dev libxdamage-dev libxshmfence-dev binutils bison cbindgen \
+                elfutils-dev eudev-dev expat-dev findutils flex gettext glslang-dev \
+                libdisplay-info-dev libtool libva-dev libx11-dev libxfixes-dev \
+                libxml2-dev libxrandr-dev libxxf86vm-dev llvm23-dev meson \
+                py3-cparser py3-mako py3-packaging py3-ply py3-yaml python3 \
+                vulkan-loader-dev wayland-dev wayland-protocols xorgproto zlib-dev \
+                zstd-dev clang23-dev \"libclc-dev~23\" rust rust-bindgen \
+                spirv-llvm-translator-dev && \
+              cd /mesa-for-android-container && \
+              ccache --max-size=2G && \
+              ccache --zero-stats && \
+              ccache --show-config && \
+              meson setup build/ \
+                --prefix=/usr \
+                -Dplatforms=x11,wayland \
+                -Dgallium-drivers=freedreno,zink,virgl,llvmpipe \
+                -Dgallium-va=enabled \
+                -Dtermux-va-bridge=enabled \
+                -Dtermux-va-wayland-shim=enabled \
+                -Dvideo-codecs=all \
+                -Dgallium-mediafoundation=disabled \
+                -Dvulkan-drivers=freedreno \
+                -Dvulkan-layers= \
+                -Degl=enabled \
+                -Dgles2=enabled \
+                -Dglvnd=disabled \
+                -Dglx=dri \
+                -Dlibunwind=disabled \
+                -Dintel-rt=disabled \
+                -Dmicrosoft-clc=disabled \
+                -Dvalgrind=disabled \
+                -Dgles1=disabled \
+                -Dfreedreno-kmds=kgsl \
+                -Dbuildtype=release && \
+              ninja -C build/ && \
+              ccache --show-stats && \
+              echo 'Packaging Mesa...' && \
+              mkdir -p /tmp/mesa-install-tmp && \
+              DESTDIR=/tmp/mesa-install-tmp meson install -C build/ && \
+              tar -zcvf mesa_\${MESA_RELEASE_NAME_SUFFIX}.tar.gz -C /tmp/mesa-install-tmp . && \
+              rm -rf /tmp/mesa-install-tmp && \
+              echo 'Calculating sha256 checksums...' && \
+              find . -maxdepth 1 \( -name '*.tar.gz' \) -type f -printf '%P\0' | xargs -0 sha256sum | sort -k2 > sha256sums.txt && \
+              cat sha256sums.txt
+            "
+
+      - name: Save ccache
+        uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-alpine-325-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -1340,9 +1339,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-opensuse-tumbleweed-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-opensuse-tumbleweed-
 
       - name: Configure ccache
         run: |
@@ -1404,7 +1403,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-opensuse-tumbleweed-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -1448,9 +1447,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-deepin-crimson-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-deepin-crimson-
 
       - name: Configure ccache
         run: |
@@ -1511,7 +1510,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-deepin-crimson-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -1553,9 +1552,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-aosc-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-aosc-
 
       - name: Configure ccache
         run: |
@@ -1616,7 +1615,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-aosc-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
@@ -1641,7 +1640,7 @@ jobs:
             ~/mesa-for-android-container/sha256sums.txt
           retention-days: 90
 
-  nixos:
+  nixos-zokor:
     runs-on: ubuntu-26.04-arm
 
     steps:
@@ -1659,12 +1658,12 @@ jobs:
           cd ~/mesa-for-android-container
           version=$(grep -v '^[[:space:]]*$' VERSION | head -n1)
           short_hash=$(git rev-parse --short HEAD)
-          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${short_hash}_nixos_arm64" >> "$GITHUB_ENV"
+          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${short_hash}_nixos-zokor_arm64" >> "$GITHUB_ENV"
 
       - name: Configure nixpkgs Mesa
         shell: bash
         run: |
-          export MESA_VERSION="${MESA_RELEASE_NAME_SUFFIX%_nixos_arm64}"
+          export MESA_VERSION="${MESA_RELEASE_NAME_SUFFIX%_nixos-zokor_arm64}"
           python3 <<'PY'
           import os
           from pathlib import Path
@@ -1899,9 +1898,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-steamos-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ runner.arch }}-
+            ccache-${{ runner.os }}-${{ runner.arch }}-steamos-
 
       - name: Configure ccache
         run: |
@@ -1962,7 +1961,7 @@ jobs:
         if: always()
         with:
           path: /root/.ccache
-          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-steamos-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Package Mesa
         shell: bash
