@@ -56,7 +56,7 @@ Forked From [Mesa - The 3D Graphics Library](https://gitlab.freedesktop.org/mesa
 | Fedora 43 | [25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-25.2.7-4.fc43-adreno) | [turnip-25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-25.2.7-4.fc43) |
 | Arch Linux | [27.0.0-93](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261129) | ~~[turnip-27.0.0-93](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261129)~~（通常不需要） |
 
-Termux native 版本：<https://github.com/lfdevs/termux-packages/releases/latest>
+Termux native 版本：`pkg install tur-repo && pkg install mfac-mesa mfac-mesa-global`
 
 ### 直接解壓
 

@@ -56,7 +56,7 @@ Depending on your Linux distribution, go to [Releases](https://github.com/lfdevs
 | Fedora 43 | [25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-25.2.7-4.fc43-adreno) | [turnip-25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-25.2.7-4.fc43) |
 | Arch Linux | [27.0.0-93](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261129) | ~~[turnip-27.0.0-93](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261129)~~ (usually not needed) |
 
-The Termux native version is available here: <https://github.com/lfdevs/termux-packages/releases/latest>
+The Termux native version is available in the `tur` repo: `pkg install tur-repo && pkg install mfac-mesa mfac-mesa-global`
 
 ### Direct Extraction
 
