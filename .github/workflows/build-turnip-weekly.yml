@@ -1251,6 +1251,125 @@ jobs:
             ~/mesa-for-android-container/sha256sums.txt
           retention-days: 90
 
+  alpine-325:
+    needs: prepare-source
+    runs-on: ubuntu-26.04-arm
+
+    steps:
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ccache-turnip-weekly-${{ runner.os }}-${{ runner.arch }}-alpine-325-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-turnip-weekly-${{ runner.os }}-${{ runner.arch }}-alpine-325-
+
+      - name: Download prepared source
+        uses: actions/download-artifact@v8
+        with:
+          name: mesa-source-prepared
+          path: ${{ github.workspace }}/artifacts
+
+      - name: Extract prepared source
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf ~/mesa-for-android-container
+          archive_path=$(find "$GITHUB_WORKSPACE/artifacts" -type f -name 'mesa-source-prepared.tar.gz' | head -n1)
+          if [ -z "$archive_path" ]; then
+            echo "Prepared source archive not found under $GITHUB_WORKSPACE/artifacts"
+            exit 1
+          fi
+          tar -zxf "$archive_path" -C ~
+
+      - name: Set release name suffix
+        shell: bash
+        run: |
+          cd ~/mesa-for-android-container
+          version=$(grep -v '^[[:space:]]*$' VERSION | head -n1)
+          build_date=$(TZ=Asia/Shanghai date +%Y%m%d)
+          echo "MESA_RELEASE_NAME_SUFFIX=${version}-${build_date}_alpine_3.25_arm64" >> "$GITHUB_ENV"
+
+      - name: Build and Package Mesa in Alpine Container
+        run: |
+          mkdir -p ~/.ccache
+          docker run --privileged --rm \
+            -v /home/runner/mesa-for-android-container:/mesa-for-android-container \
+            -v /home/runner/.ccache:/root/.ccache \
+            -e CCACHE_DIR=/root/.ccache \
+            -e MESA_RELEASE_NAME_SUFFIX=${{ env.MESA_RELEASE_NAME_SUFFIX }} \
+            alpine:3.25 \
+            sh -c "
+              apk update && \
+              apk add --no-cache \
+                bash build-base git ccache ninja pkgconfig \
+                libxcb-dev libxext-dev libarchive-dev libffi-dev tar \
+                libdrm-dev libxdamage-dev libxshmfence-dev binutils bison cbindgen \
+                elfutils-dev eudev-dev expat-dev findutils flex gettext glslang-dev \
+                libdisplay-info-dev libtool libva-dev libx11-dev libxfixes-dev \
+                libxml2-dev libxrandr-dev libxxf86vm-dev llvm23-dev meson \
+                py3-cparser py3-mako py3-packaging py3-ply py3-yaml python3 \
+                vulkan-loader-dev wayland-dev wayland-protocols xorgproto zlib-dev \
+                zstd-dev clang23-dev \"libclc-dev~23\" rust rust-bindgen \
+                spirv-llvm-translator-dev && \
+              cd /mesa-for-android-container && \
+              ccache --max-size=2G && \
+              ccache --zero-stats && \
+              ccache --show-config && \
+              meson setup build/ \
+                --prefix=/usr \
+                -Dplatforms=x11,wayland \
+                -Dgallium-drivers= \
+                -Dgallium-va=disabled \
+                -Dgallium-mediafoundation=disabled \
+                -Dvulkan-drivers=freedreno \
+                -Dvulkan-layers= \
+                -Dgles1=disabled \
+                -Dgles2=disabled \
+                -Dopengl=false \
+                -Dgbm=disabled \
+                -Dglx=disabled \
+                -Dxlib-lease=disabled \
+                -Dfreedreno-kmds=kgsl \
+                -Degl=disabled \
+                -Dglvnd=disabled \
+                -Dintel-rt=disabled \
+                -Dmicrosoft-clc=disabled \
+                -Dllvm=disabled \
+                -Dvalgrind=disabled \
+                -Dbuild-tests=false \
+                -Dlibunwind=disabled \
+                -Dlmsensors=disabled \
+                -Dandroid-libbacktrace=disabled \
+                -Dbuildtype=release && \
+              ninja -C build/ && \
+              ccache --show-stats && \
+              echo 'Packaging Mesa...' && \
+              mkdir -p /tmp/mesa-install-tmp && \
+              DESTDIR=/tmp/mesa-install-tmp meson install -C build/ && \
+              tar -zcvf turnip-weekly_\${MESA_RELEASE_NAME_SUFFIX}.tar.gz -C /tmp/mesa-install-tmp . && \
+              rm -rf /tmp/mesa-install-tmp && \
+              echo 'Calculating sha256 checksums...' && \
+              find . -maxdepth 1 \( -name '*.tar.gz' \) -type f -printf '%P\0' | xargs -0 sha256sum | sort -k2 > sha256sums.txt && \
+              cat sha256sums.txt
+            "
+
+      - name: Save ccache
+        uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: ~/.ccache
+          key: ccache-turnip-weekly-${{ runner.os }}-${{ runner.arch }}-alpine-325-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: turnip-weekly_${{ env.MESA_RELEASE_NAME_SUFFIX }}_${{ needs.prepare-source.outputs.mesa_hash }}
+          path: |
+            ~/mesa-for-android-container/*.tar.gz
+            ~/mesa-for-android-container/sha256sums.txt
+          retention-days: 90
+
   debian-testing:
     needs: prepare-source
     runs-on: ubuntu-26.04-arm
@@ -2411,6 +2530,7 @@ jobs:
       - archlinux
       - void-linux
       - alpine-324
+      - alpine-325
       - debian-testing
       - ubuntu-rolling
       - fedora-45
