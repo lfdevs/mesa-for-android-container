@@ -68,7 +68,6 @@ Termux native 版本：`pkg install tur-repo && pkg install mfac-mesa mfac-mesa-
 | Debian 13 | `debian_trixie_arm64` | |
 | Debian testing | `debian_testing_arm64` | 目前为 Debian 14 |
 | Ubuntu 24.04 LTS | `ubuntu_noble_arm64` | |
-| Ubuntu 25.10 | `ubuntu_questing_arm64` | |
 | Ubuntu 26.04 LTS | `ubuntu_resolute_arm64` | |
 | Ubuntu rolling | `ubuntu_rolling_arm64` | 目前为 Ubuntu 26.10 |
 | Fedora 43 | `fedora_43_arm64` | |
