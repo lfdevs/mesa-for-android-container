@@ -54,7 +54,7 @@ Depending on your Linux distribution, go to [Releases](https://github.com/lfdevs
 | Debian 13 | [25.0.7-2+deb13u1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/debian%2F25.0.7-2-adreno) | [turnip-25.0.7-2+deb13u1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/debian%2F25.0.7-2-turnip) |
 | Ubuntu 24.04 LTS | [25.0.7-0ubuntu0.24.04.2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/import%2F25.0.7-0ubuntu0.24.04.2-adreno) | [turnip-25.0.7-0ubuntu0.24.04.2](https://github.com/lfdevs/mesa-for-android-container/releases/tag/import%2F25.0.7-0ubuntu0.24.04.2-turnip) |
 | Fedora 43 | [25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-25.2.7-4.fc43-adreno) | [turnip-25.2.7-4.fc43](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-25.2.7-4.fc43) |
-| Arch Linux | [27.0.0-93](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261129) | ~~[turnip-27.0.0-93](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261129)~~ (usually not needed) |
+| Arch Linux | [27.0.0-94](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261129-r1) | ~~[turnip-27.0.0-94](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261129-r1)~~ (usually not needed) |
 
 The Termux native version is available in the `tur` repo: `pkg install tur-repo && pkg install mfac-mesa mfac-mesa-global`
 
@@ -88,7 +88,7 @@ Currently, the "Direct Extraction" way supports the following Linux distribution
 
    | Standard Installation Package | ~~Unpatched Turnip Installation Package~~ (usually not needed) |
    | :-: | :-: |
-   | [27.0.0-devel-20261129](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261129) | ~~[turnip-27.0.0-devel-20261129](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261129)~~ |
+   | [27.0.0-devel-20261129-r1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/mesa-27.0.0-devel-20261129-r1) | ~~[turnip-27.0.0-devel-20261129-r1](https://github.com/lfdevs/mesa-for-android-container/releases/tag/turnip-27.0.0-devel-20261129-r1)~~ |
 
 <details>
 <summary>About Turnip weekly builds</summary>
