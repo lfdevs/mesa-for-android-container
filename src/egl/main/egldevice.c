@@ -189,6 +189,55 @@ _eglAddDRMDevice(drmDevicePtr device)
 }
 #endif
 
+
+/*
+ * Negative value on error, zero if newly added, one if already present.
+ */
+static int
+_eglAddKGSLDevice(void)
+{
+   const char *node = "/dev/kgsl-3d0";
+   struct stat st;
+   struct _egl_device *dev;
+   int fd = open(node, O_RDWR | O_CLOEXEC);
+
+   if (fd < 0)
+      return -1;
+
+   if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode)) {
+      close(fd);
+      return -1;
+   }
+
+   close(fd);
+
+   dev = _eglGlobal.DeviceList;
+
+   /* The first device is always software. */
+   assert(dev);
+   assert(_eglDeviceSupports(dev, _EGL_DEVICE_SOFTWARE));
+
+   while (dev->Next) {
+      dev = dev->Next;
+
+      if (_eglDeviceSupports(dev, _EGL_DEVICE_KGSL) &&
+          dev->kgsl_rdev == st.st_rdev)
+         return 1;
+   }
+
+   dev->Next = calloc(1, sizeof(struct _egl_device));
+   if (!dev->Next)
+      return -1;
+
+   dev = dev->Next;
+   dev->extensions = "EGL_EXT_device_type";
+   dev->EXT_device_type = EGL_TRUE;
+   dev->KGSL_device = EGL_TRUE;
+   dev->kgsl_rdev = st.st_rdev;
+
+   return 0;
+}
+
 /* Finds a device in DeviceList, for the given fd.
  *
  * The fd must be of a render-capable device, as there are only render-capable
@@ -518,6 +567,14 @@ _eglDeviceRefreshList(void)
          count++;
    }
 #endif
+
+   /* Enumerate the Android KGSL device. */
+   {
+      int ret = _eglAddKGSLDevice();
+
+      if (ret >= 0)
+         count++;
+   }
 
    return count;
 }
