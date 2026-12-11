@@ -28,6 +28,11 @@
 #ifdef HAVE_LIBDRM
 #include <xf86drm.h>
 #endif
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include "util/compiler.h"
 #include "util/macros.h"
 #include "util/u_debug.h"
@@ -49,6 +54,8 @@ struct _egl_device {
    EGLBoolean EXT_device_query_name;
    EGLBoolean EXT_device_persistent_id;
    EGLBoolean EXT_device_type;
+   EGLBoolean KGSL_device;
+   dev_t kgsl_rdev;
 
 #ifdef HAVE_LIBDRM
    drmDevicePtr device;
@@ -78,8 +85,12 @@ _eglFiniDevice(void)
       dev_list = dev_list->Next;
 
 #ifdef HAVE_LIBDRM
-      assert(_eglDeviceSupports(dev, _EGL_DEVICE_DRM));
-      drmFreeDevice(&dev->device);
+      if (_eglDeviceSupports(dev, _EGL_DEVICE_DRM))
+         drmFreeDevice(&dev->device);
+      else
+         assert(_eglDeviceSupports(dev, _EGL_DEVICE_KGSL));
+#else
+      assert(_eglDeviceSupports(dev, _EGL_DEVICE_KGSL));
 #endif
       free(dev->device_info.vendor_name);
       free(dev->device_info.renderer_name);
@@ -143,8 +154,8 @@ _eglAddDRMDevice(drmDevicePtr device)
    while (dev->Next) {
       dev = dev->Next;
 
-      assert(_eglDeviceSupports(dev, _EGL_DEVICE_DRM));
-      if (drmDevicesEqual(device, dev->device) != 0)
+      if (_eglDeviceSupports(dev, _EGL_DEVICE_DRM) &&
+          drmDevicesEqual(device, dev->device) != 0)
          return 1;
    }
 
@@ -198,6 +209,26 @@ _eglFindDevice(int fd, bool software)
    assert(_eglDeviceSupports(dev, _EGL_DEVICE_SOFTWARE));
    if (software)
       goto out;
+
+   /* Match Android KGSL character device before trying DRM. */
+   {
+      struct stat st;
+
+      if (fstat(fd, &st) == 0 && S_ISCHR(st.st_mode)) {
+         struct _egl_device *iter = _eglGlobal.DeviceList;
+
+         while (iter) {
+            if (_eglDeviceSupports(iter, _EGL_DEVICE_KGSL) &&
+                iter->kgsl_rdev == st.st_rdev) {
+               dev = iter;
+               goto out;
+            }
+            iter = iter->Next;
+         }
+      }
+   }
+
+   dev = _eglGlobal.DeviceList;
 
 #ifdef HAVE_LIBDRM
    drmDevicePtr device;
@@ -269,6 +300,8 @@ _eglDeviceSupports(struct _egl_device *dev, enum _egl_device_extension ext)
       return dev->EXT_device_persistent_id;
    case _EGL_DEVICE_TYPE:
       return dev->EXT_device_type;
+   case _EGL_DEVICE_KGSL:
+      return dev->KGSL_device;
    default:
       assert(0);
       return EGL_FALSE;
@@ -286,6 +319,12 @@ _eglQueryDeviceAttribEXT(struct _egl_device *dev, EGLint attribute, EGLAttrib *v
          *value = EGL_DEVICE_TYPE_CPU_EXT;
          return EGL_TRUE;
       }
+
+      if (_eglDeviceSupports(dev, _EGL_DEVICE_KGSL)) {
+         *value = EGL_DEVICE_TYPE_OTHER_EXT;
+         return EGL_TRUE;
+      }
+
 #ifdef HAVE_LIBDRM
       drmDevice *device = _eglDeviceDrm(dev);
       const char *render_node = device->nodes[DRM_NODE_RENDER];
@@ -348,11 +387,14 @@ const char *
 _eglQueryDeviceStringEXT(struct _egl_device *dev, EGLint name)
 {
 #ifdef HAVE_LIBDRM
-   drmDevicePtr device = _eglDeviceDrm(dev);
-   /* Software device does not have render node. */
-   const char *render_node =
-      _eglDeviceSupports(dev, _EGL_DEVICE_SOFTWARE) ?
-      "" : device->nodes[DRM_NODE_RENDER];
+   const char *render_node = NULL;
+
+   if (_eglDeviceSupports(dev, _EGL_DEVICE_SOFTWARE)) {
+      render_node = "";
+   } else if (_eglDeviceSupports(dev, _EGL_DEVICE_DRM)) {
+      drmDevicePtr device = _eglDeviceDrm(dev);
+      render_node = device->nodes[DRM_NODE_RENDER];
+   }
 #endif
 
    switch (name) {
