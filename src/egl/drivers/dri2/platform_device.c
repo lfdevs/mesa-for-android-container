@@ -215,6 +215,20 @@ static const struct dri_loader_funcs swrast_loader_funcs = {
 static int
 device_get_fd(struct _egl_display *disp, struct _egl_device *dev)
 {
+   /* KGSL is not a DRM node. Open it directly. */
+   if (_eglDeviceSupports(dev, _EGL_DEVICE_KGSL)) {
+      int fd = disp->Options.fd;
+
+      if (fd) {
+         if (_eglFindDevice(fd, false) != dev)
+            return -1;
+
+         return fcntl(fd, F_DUPFD_CLOEXEC, 3);
+      }
+
+      return open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC);
+   }
+
 #ifdef HAVE_LIBDRM
    int fd = disp->Options.fd;
    bool kms_swrast = disp->Options.ForceSoftware;
@@ -263,7 +277,12 @@ device_probe_device(struct _egl_display *disp)
 
    dri2_dpy->fd_display_gpu = dri2_dpy->fd_render_gpu;
 
-   dri2_dpy->driver_name = loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
+   if (_eglDeviceSupports(disp->Device, _EGL_DEVICE_KGSL))
+      dri2_dpy->driver_name = strdup("kgsl");
+   else
+      dri2_dpy->driver_name =
+         loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
+
    if (!dri2_dpy->driver_name)
       goto err_name;
 
@@ -330,7 +349,9 @@ dri2_initialize_device(struct _egl_display *disp)
 
    err = "DRI2: failed to load driver";
    /* device-drm platform cannot be explicit sw (because explicit sw is llvmpipe) */
-   if (!request_software && _eglDeviceSupports(disp->Device, _EGL_DEVICE_DRM)) {
+   if (!request_software &&
+       (_eglDeviceSupports(disp->Device, _EGL_DEVICE_DRM) ||
+        _eglDeviceSupports(disp->Device, _EGL_DEVICE_KGSL))) {
       if (!device_probe_device(disp))
          goto cleanup;
    } else if (request_software || _eglDeviceSupports(disp->Device, _EGL_DEVICE_SOFTWARE)) {
@@ -349,7 +370,8 @@ dri2_initialize_device(struct _egl_display *disp)
 
    dri2_setup_screen(disp);
 #ifdef HAVE_WAYLAND_PLATFORM
-   if (dri2_dpy->fd_render_gpu >= 0) {
+   if (dri2_dpy->fd_render_gpu >= 0 &&
+       !_eglDeviceSupports(disp->Device, _EGL_DEVICE_KGSL)) {
       dri2_dpy->device_name =
          loader_get_device_name_for_fd(dri2_dpy->fd_render_gpu);
    }

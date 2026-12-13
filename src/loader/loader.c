@@ -109,6 +109,17 @@ char *
 loader_get_kernel_driver_name(int fd)
 {
    char *driver;
+
+#ifdef __linux__
+   /* KGSL is a character device, not a DRM device. */
+   struct stat fd_stat, kgsl_stat;
+   if (fstat(fd, &fd_stat) == 0 &&
+       stat("/dev/kgsl-3d0", &kgsl_stat) == 0 &&
+       S_ISCHR(fd_stat.st_mode) &&
+       fd_stat.st_rdev == kgsl_stat.st_rdev)
+      return strdup("kgsl");
+#endif
+
    drmVersionPtr version = drmGetVersion(fd);
 
    if (!version) {
@@ -693,6 +704,16 @@ bool loader_get_user_preferred_fd(int *fd_render_gpu, int *original_fd)
 static bool
 drm_get_pci_id_for_fd(int fd, int *vendor_id, int *chip_id)
 {
+#ifdef __linux__
+   /* KGSL is not a DRM device; skip DRM PCI discovery for its fd. */
+   struct stat fd_stat, kgsl_stat;
+   if (fstat(fd, &fd_stat) == 0 &&
+       stat("/dev/kgsl-3d0", &kgsl_stat) == 0 &&
+       S_ISCHR(fd_stat.st_mode) &&
+       fd_stat.st_rdev == kgsl_stat.st_rdev)
+      return false;
+#endif
+
    drmDevicePtr device;
 
    if (drmGetDevice2(fd, 0, &device) != 0) {

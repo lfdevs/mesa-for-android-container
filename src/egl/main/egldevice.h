@@ -68,6 +68,7 @@ enum _egl_device_extension {
    _EGL_DEVICE_QUERY_NAME,
    _EGL_DEVICE_PERSISTENT_ID,
    _EGL_DEVICE_TYPE,
+   _EGL_DEVICE_KGSL,
 };
 
 #ifdef HAVE_LIBDRM

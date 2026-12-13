@@ -105,6 +105,14 @@ kgsl_pipe_get_param(struct fd_pipe *pipe, enum fd_param_id param,
        * freedreno_screen.c) instead of aborting device-info retrieval with a
        * noisy "invalid param id" error. */
       return -1;
+   case FD_HIGHEST_BANK_BIT: {
+      uint32_t highest_bank_bit;
+      if (kgsl_get_prop(pipe->dev->fd, KGSL_PROP_HIGHEST_BANK_BIT,
+                        &highest_bank_bit, sizeof(highest_bank_bit)))
+         return -1;
+      *value = highest_bank_bit;
+      return 0;
+   }
    default:
       ERROR_MSG("invalid param id: %d", param);
       return -1;
