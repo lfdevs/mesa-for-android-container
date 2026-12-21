@@ -849,9 +849,13 @@ dri2_setup_device(_EGLDisplay *disp, EGLBoolean software)
    int render_fd;
 
 #ifdef HAVE_LIBDRM
-   /* The optional DRM shim exposes KGSL as an EGL render device. Keep the
-    * software-device fallback for applications running without the shim. */
-   if (disp->Options.Kgsl && !software && dri2_dpy->fd_render_gpu >= 0) {
+   /* The optional DRM shim exposes KGSL as an EGL render device. Zink, too,
+    * is on the GPU when the compositor named a render node: the software
+    * device would tell compositors it draws on the CPU, and KWin 6.8 then
+    * turns its animations off. Keep the software-device fallback for when
+    * no device matches. */
+   if ((disp->Options.Kgsl || disp->Options.Zink) && !software &&
+       dri2_dpy->fd_render_gpu >= 0) {
       dev = _eglFindDevice(dri2_dpy->fd_render_gpu, false);
       if (dev) {
          disp->Device = dev;
