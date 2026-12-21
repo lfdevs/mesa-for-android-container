@@ -253,6 +253,7 @@ virtio_pipe_new(struct fd_device *dev, enum fd_pipe_id id, uint32_t prio)
    pipe = &virtio_pipe->base;
 
    pipe->funcs = &funcs;
+   pipe->wait_uses_fence_fd = true;
 
    /* initialize before get_param(): */
    pipe->dev = dev;
