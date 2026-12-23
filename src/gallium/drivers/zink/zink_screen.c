@@ -2579,7 +2579,7 @@ zink_resource_get_dma_buf(struct zink_screen *screen, struct zink_resource *res)
       fd_info.memory = zink_bo_get_mem(res->obj->bo);
       fd_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
-      int fd;
+      int fd = -1;
       if (VKSCR(GetMemoryFdKHR)(screen->dev, &fd_info, &fd) != VK_SUCCESS)
          return -1;
 

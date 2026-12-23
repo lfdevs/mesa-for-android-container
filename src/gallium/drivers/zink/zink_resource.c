@@ -2500,12 +2500,12 @@ zink_resource_get_handle(struct pipe_screen *pscreen,
             return false;
 
          VkMemoryGetFdInfoKHR fd_info = {0};
-         int fd;
+         int fd = -1;
          fd_info.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
          fd_info.memory = zink_bo_get_mem(obj->bo);
          fd_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
          VkResult result = VKSCR(GetMemoryFdKHR)(screen->dev, &fd_info, &fd);
-         if (result != VK_SUCCESS) {
+         if (result != VK_SUCCESS || fd < 0) {
             mesa_loge("ZINK: vkGetMemoryFdKHR failed");
             return false;
          }
