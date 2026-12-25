@@ -363,6 +363,7 @@ struct fd_pipe {
    bool no_implicit_sync;
 
    bool is_64bit;
+   bool wait_uses_fence_fd;
 
    struct fd_bo *control_mem;
    volatile struct fd_pipe_control *control;

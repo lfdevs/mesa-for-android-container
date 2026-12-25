@@ -21,8 +21,10 @@ fence_set_fd(struct pipe_fence_handle *fence, int fence_fd)
 {
    assert(fence_fd >= 0);
 
-   if (fence->use_fence_fd && fence->fence)
+   if (fence->use_fence_fd && fence->fence) {
+      fd_fence_release_fd(fence->fence);
       fd_fence_del(fence->fence);
+   }
 
    fence->use_fence_fd = true;
    fence->fence = fd_fence_new(fence->pipe, fence->use_fence_fd);
@@ -106,9 +108,12 @@ fd_fence_destroy(struct pipe_fence_handle *fence)
 
    if (fence->syncobj)
       drmSyncobjDestroy(fd_device_fd(fence->screen->dev), fence->syncobj);
-   fd_pipe_del(fence->pipe);
-   if (fence->fence)
+   if (fence->fence) {
+      if (fence->use_fence_fd)
+         fd_fence_release_fd(fence->fence);
       fd_fence_del(fence->fence);
+   }
+   fd_pipe_del(fence->pipe);
 
    FREE(fence);
 }
@@ -307,6 +312,8 @@ fd_pipe_fence_server_signal(struct pipe_context *pctx,
       fence->flushed = false;
       fence->use_fence_fd = true;
       if (fence->fence) {
+         if (fence->use_fence_fd)
+            fd_fence_release_fd(fence->fence);
          fd_fence_del(fence->fence);
          fence->fence = NULL;
       }

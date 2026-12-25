@@ -278,6 +278,28 @@ fd_fence_del_locked(struct fd_fence *f)
 }
 
 /**
+ * Release the optional sync_file fd once the owning pipe_fence_handle no
+ * longer needs it, so long-lived BOs referencing this fd_fence in bo->fences[]
+ * do not keep kernel sync_file fds open indefinitely.
+ */
+void
+fd_fence_release_fd(struct fd_fence *f)
+{
+   if (!f->use_fence_fd || f->pipe->wait_uses_fence_fd)
+      return;
+
+   fd_fence_flush(f);
+
+   simple_mtx_lock(&fence_lock);
+   if (f->fence_fd != -1) {
+      close(f->fence_fd);
+      f->fence_fd = -1;
+   }
+   f->use_fence_fd = false;
+   simple_mtx_unlock(&fence_lock);
+}
+
+/**
  * Wait until corresponding submit is flushed to kernel
  */
 void
