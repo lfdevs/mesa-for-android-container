@@ -993,6 +993,7 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
+          pacman-key --init && pacman-key --populate archlinuxarm
           pacman -Syyu --noconfirm
           pacman -S --noconfirm sudo base-devel git ccache
 
