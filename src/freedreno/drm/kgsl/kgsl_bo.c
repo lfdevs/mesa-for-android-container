@@ -5,6 +5,15 @@
 #include <linux/dma-heap.h>
 #include <poll.h>
 
+/* ION UAPI headers shared with the Turnip KGSL backend (tu_knl_kgsl.cc).
+ * ion.h is the legacy (msm-4.9) 32-byte ion_allocation_data + ION_IOC_SHARE
+ * ABI; ion_4.19.h is the newer ION_IOC_NEW_ALLOC (fd-returning) ABI. */
+#include "../../vulkan/ion/ion.h"
+#include "../../vulkan/ion/ion_4.19.h"
+
+/* System heap id used by the msm KGSL ION heaps (same as Turnip). */
+#define KGSL_ION_SYSTEM_HEAP_MASK (1u << 25)
+
 static uint64_t
 kgsl_bo_iova(struct fd_bo *bo)
 {
@@ -286,55 +295,117 @@ kgsl_bo_from_dmabuf(struct fd_device *dev, int fd)
     return bo;
 }
 
+/* Allocate a dma-buf from /dev/ion, handling both Android ION ABIs:
+ *  - legacy (msm-4.9): 32-byte ion_allocation_data at ION_IOC_ALLOC returns a
+ *    handle (ion_user_handle_t) and ION_IOC_SHARE turns it into a dma-buf fd;
+ *    the handle is freed with ION_IOC_FREE afterwards.
+ *  - 4.19+: ION_IOC_NEW_ALLOC returns the dma-buf fd directly.
+ * ABI probe matches bo_init_new_ion_fallback() in tu_knl_kgsl.cc: on the
+ * legacy ABI ION_IOC_FREE is implemented (returns 0 or a non-ENOTTY error)
+ * whereas the 4.19+ ioctl table has no ION_IOC_FREE and returns ENOTTY.
+ */
+static int
+ion_dma_buf_alloc(uint64_t size)
+{
+   int ion_heap = open("/dev/ion", O_RDONLY);
+   if (ion_heap < 0)
+      return -1;
+
+   struct ion_handle_data free = { .handle = 0 };
+   int legacy = kgsl_pipe_safe_ioctl(ion_heap, ION_IOC_FREE, &free) >= 0 ||
+                errno != ENOTTY;
+
+   if (legacy) {
+      struct ion_allocation_data alloc = {
+         .len = size,
+         .align = 4096,
+         .heap_id_mask = KGSL_ION_SYSTEM_HEAP_MASK,
+         .flags = 0, /* uncached */
+         .handle = -1,
+      };
+
+      if (kgsl_pipe_safe_ioctl(ion_heap, ION_IOC_ALLOC, &alloc)) {
+         int err = errno;
+         close(ion_heap);
+         errno = err;
+         return -1;
+      }
+
+      struct ion_fd_data share = {
+         .handle = alloc.handle,
+         .fd = -1,
+      };
+      if (kgsl_pipe_safe_ioctl(ion_heap, ION_IOC_SHARE, &share)) {
+         int err = errno;
+         struct ion_handle_data free_handle = { .handle = alloc.handle };
+         kgsl_pipe_safe_ioctl(ion_heap, ION_IOC_FREE, &free_handle);
+         close(ion_heap);
+         errno = err;
+         return -1;
+      }
+
+      struct ion_handle_data free_handle = { .handle = alloc.handle };
+      if (kgsl_pipe_safe_ioctl(ion_heap, ION_IOC_FREE, &free_handle)) {
+         int err = errno;
+         close(share.fd);
+         close(ion_heap);
+         errno = err;
+         return -1;
+      }
+
+      close(ion_heap);
+      return share.fd;
+   } else {
+      struct ion_new_allocation_data alloc = {
+         .len = size,
+         .heap_id_mask = KGSL_ION_SYSTEM_HEAP_MASK,
+         .flags = 0,
+         .fd = -1,
+      };
+
+      if (kgsl_pipe_safe_ioctl(ion_heap, ION_IOC_NEW_ALLOC, &alloc)) {
+         int err = errno;
+         close(ion_heap);
+         errno = err;
+         return -1;
+      }
+
+      close(ion_heap);
+      return alloc.fd;
+   }
+}
+
 static int
 dma_heap_alloc(uint64_t size)
 {
-   int ret;
    int dma_heap = open("/dev/dma_heap/system", O_RDONLY);
 
-   if (dma_heap < 0) {
-      int ion_heap = open("/dev/ion", O_RDONLY);
-
-      if (ion_heap < 0)
-         return -1;
-
-      struct ion_allocation_data {
-         __u64 len;
-         __u32 heap_id_mask;
-         __u32 flags;
-         __u32 fd;
-         __u32 unused;
-      } alloc_data = {
-         .len = size,
-         /* ION_HEAP_SYSTEM | ION_SYSTEM_HEAP_ID */
-         .heap_id_mask = (1U << 0) | (1U << 25),
-         .flags = 0, /* uncached */
-      };
-
-      ret = kgsl_pipe_safe_ioctl(ion_heap, _IOWR('I', 0, struct ion_allocation_data),
-                      &alloc_data);
-
-      close(ion_heap);
-
-      if (ret)
-         return -1;
-
-      return alloc_data.fd;
-   } else {
+   if (dma_heap >= 0) {
+      int ret;
+      int dma_heap_errno;
       struct dma_heap_allocation_data alloc_data = {
          .len = size,
          .fd_flags = O_RDWR | O_CLOEXEC,
       };
 
       ret = kgsl_pipe_safe_ioctl(dma_heap, DMA_HEAP_IOCTL_ALLOC, &alloc_data);
-
+      dma_heap_errno = errno;
       close(dma_heap);
 
-      if (ret)
-         return -1;
+      if (ret == 0)
+         return alloc_data.fd;
 
-      return alloc_data.fd;
+      /* dma-heap exists but failed: still try ION, then report the
+       * dma-heap error if the fallback does not work either. */
+      int fd = ion_dma_buf_alloc(size);
+      if (fd >= 0)
+         return fd;
+      errno = dma_heap_errno;
+      return -1;
    }
+
+   /* No /dev/dma_heap/system (e.g. msm-4.9 kernels): use /dev/ion. */
+   return ion_dma_buf_alloc(size);
 }
 
 static struct fd_bo *
