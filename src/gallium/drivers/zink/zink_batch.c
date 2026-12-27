@@ -135,6 +135,12 @@ reset_batch_state_internal(struct zink_screen *screen, struct zink_batch_state *
       util_dynarray_clear(&bs->tracked_semaphores);
       simple_mtx_unlock(&screen->semaphores_lock);
    }
+   if (bs->discard_signal_semaphores || bs->is_device_lost) {
+      util_dynarray_foreach(&bs->signal_semaphores, VkSemaphore, sem)
+         VKSCR(DestroySemaphore)(screen->dev, *sem, NULL);
+      util_dynarray_clear(&bs->signal_semaphores);
+      bs->discard_signal_semaphores = false;
+   }
    if (util_dynarray_contains(&bs->signal_semaphores, VkSemaphore) || util_dynarray_contains(&bs->fd_wait_semaphores, VkSemaphore)) {
       simple_mtx_lock(&screen->semaphores_lock);
       util_dynarray_append_dynarray(&screen->fd_semaphores, &bs->signal_semaphores);
@@ -865,17 +871,33 @@ submit_queue(void *data, void *gdata, int thread_index)
 
    unsigned i = 0;
    VkSemaphore *sem = bs->signal_semaphores.data;
+   bool sync_dmabuf = false;
    hash_table_foreach(&bs->exports, entry) {
       struct zink_resource *res = (void*)entry->key;
       /* Add the batch's fence as a write fence if the batch wrote the image,
        * otherwise as a read fence, which only later writers wait for.
        */
-      if (res->obj->exportable_dmabuf) {
+      if (res->obj->exportable_dmabuf && !bs->is_device_lost) {
          bool write = entry->data != NULL;
-         for (; res; res = zink_resource(res->base.b.next))
-            zink_screen_import_dmabuf_semaphore(screen, res, sem[i++], write);
+         if (si[ZINK_SUBMIT_CMDBUF].signalSemaphoreCount) {
+            for (; res; res = zink_resource(res->base.b.next)) {
+               if (!zink_screen_import_dmabuf_semaphore(screen, res, sem[i++], write)) {
+                  /* A failed export may leave the binary semaphore signaled. */
+                  bs->discard_signal_semaphores = true;
+                  sync_dmabuf = true;
+               }
+            }
+         } else {
+            sync_dmabuf = true;
+         }
       }
+   }
 
+   if (sync_dmabuf && !bs->is_device_lost &&
+       !zink_screen_timeline_wait(screen, batch_id, OS_TIMEOUT_INFINITE))
+      bs->is_device_lost = true;
+
+   hash_table_foreach(&bs->exports, entry) {
       struct pipe_resource *pres = (void*)entry->key;
       pipe_resource_reference(&pres, NULL);
    }
@@ -964,15 +986,19 @@ zink_end_batch(struct zink_context *ctx)
     * for the write fences if the batch just read the image, but for all of
     * them if the batch wrote it.
     */
+   bool export_sync_fd = screen->base.caps.native_fence_fd;
    hash_table_foreach(&bs->exports, entry) {
       struct zink_resource *res = (void*)entry->key;
       if (!res->obj->exportable_dmabuf)
          continue;
       bool write = entry->data != NULL;
       for (struct zink_resource *r = res; r; r = zink_resource(r->base.b.next)) {
-         VkSemaphore sem = zink_screen_export_dmabuf_semaphore(screen, r, write);
+         VkSemaphore sem = export_sync_fd ?
+            zink_screen_export_dmabuf_semaphore(screen, r, write) : VK_NULL_HANDLE;
          if (sem)
             util_dynarray_append(&bs->fd_wait_semaphores, sem);
+         else
+            zink_screen_wait_dmabuf(screen, r, write);
       }
    }
 
@@ -1025,12 +1051,18 @@ zink_end_batch(struct zink_context *ctx)
             zink_context_add_barrier(ctx, i, res);
       }
 
-      if (res->obj->exportable_dmabuf) {
+      if (export_sync_fd && res->obj->exportable_dmabuf) {
          for (; res; res = zink_resource(res->base.b.next)) {
             VkSemaphore sem = zink_create_exportable_semaphore(screen);
-            if (sem) {
-               util_dynarray_append(&ctx->bs->signal_semaphores, sem);
+            if (!sem) {
+               /* The post-submit loop needs a semaphore for every plane. */
+               util_dynarray_foreach(&bs->signal_semaphores, VkSemaphore, signal)
+                  VKSCR(DestroySemaphore)(screen->dev, *signal, NULL);
+               util_dynarray_clear(&bs->signal_semaphores);
+               export_sync_fd = false;
+               break;
             }
+            util_dynarray_append(&bs->signal_semaphores, sem);
          }
       }
       bs->has_work = true;
