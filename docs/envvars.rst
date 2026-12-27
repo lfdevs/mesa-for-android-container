@@ -45,7 +45,8 @@ LibGL environment variables
 .. envvar:: LIBGL_KOPPER_DRI2
 
    if set to ``true``, allow loading Zink even if X11 does not support
-   explicit DRM format modifiers. In general, this should not be used
+   explicit DRM format modifiers, or if the Wayland compositor does not
+   provide a DRM render device. In general, this should not be used
    unless you know what you are doing. Some examples of "knowing what you
    are doing" include:
    - running xrdp
