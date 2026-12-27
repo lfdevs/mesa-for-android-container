@@ -4686,9 +4686,9 @@ zink_flush(struct pipe_context *pctx,
       }
 
       assert(!mfence->fence);
-      mfence->fence = &bs->fence;
       mfence->sem = export_sem;
       if (bs) {
+         mfence->fence = &bs->fence;
          /* store the count from before this batch's submit so that
           * a diff of 1 in zink_fence_finish always means 'submitted once'
           */
