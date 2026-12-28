@@ -186,6 +186,7 @@ MESA_LOADER_DRIVER_OVERRIDE=kgsl
 - [Rob Clark](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38450)：為 Adreno Gen8 架構（包含 Adreno 840）引入了 Freedreno （包含 Turnip）支援。
 - [whitebelyash](https://github.com/whitebelyash/mesa-tu8)：為 Adreno 825 新增實驗性支援。
 - [Termux 維護團隊及貢獻者](https://github.com/termux/termux-packages/tree/master/packages/mesa)：為 Mesa 驅動程式在 Termux 上的正常執行開發了一系列的修補程式。
+- [zenithblue 及其參考專案的作者](https://github.com/zenithblue-oss/panvk-kbase-android/blob/cf70e02b918e1864cbcd746a7fefa57b96c673ce/README.md#driver)：開發並整合了 Mesa PanVK 驅動程式的 KBASE 後端。
 
 ## Star 歷史
 

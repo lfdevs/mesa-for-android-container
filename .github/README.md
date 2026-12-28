@@ -186,6 +186,7 @@ Detailed test results: [benchmark-result](docs/common/benchmark-result.md)
 - [Rob Clark](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/38450): For adding Freedreno (including Turnip) support for Adreno Gen8 architecture (including Adreno 840).
 - [whitebelyash](https://github.com/whitebelyash/mesa-tu8): Add experimental support for Adreno 825.
 - [Termux maintenance team and contributors](https://github.com/termux/termux-packages/tree/master/packages/mesa): Developed a series of patches for the normal operation of Mesa drivers on Termux.
+- [zenithblue and the authors of his reference project](https://github.com/zenithblue-oss/panvk-kbase-android/blob/cf70e02b918e1864cbcd746a7fefa57b96c673ce/README.md#driver): Developed and integrated the KBASE backend for the Mesa PanVK driver.
 
 ## Star History
 
