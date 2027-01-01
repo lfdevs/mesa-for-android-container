@@ -137,9 +137,17 @@ bo_new(struct fd_device *dev, uint32_t size, uint32_t flags,
    if ((flags & FD_BO_CACHED_COHERENT) && !dev->has_cached_coherent)
       flags &= ~FD_BO_CACHED_COHERENT;
 
-   bo = fd_bo_cache_alloc(cache, &size, flags);
-   if (bo)
-      return bo;
+   /* A shared BO never goes back into the cache (fd_bo_cache_free()), so none
+    * is ever found there, and rounding it up to a bucket only wastes memory.
+    * Qualcomm's gralloc also refuses a dma-buf that is larger than it expects.
+    */
+   if (flags & FD_BO_SHARED) {
+      size = align(size, os_page_size);
+   } else {
+      bo = fd_bo_cache_alloc(cache, &size, flags);
+      if (bo)
+         return bo;
+   }
 
    bo = dev->funcs->bo_new(dev, size, flags);
    if (!bo)

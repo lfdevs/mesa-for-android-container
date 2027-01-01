@@ -41,6 +41,8 @@
 /* XXX this should go away, needed for 'struct winsys_handle' */
 #include "frontend/drm_driver.h"
 
+DEBUG_GET_ONCE_BOOL_OPTION(qcom_gralloc_size, "FD_QCOM_GRALLOC_SIZE", false)
+
 /**
  * Go through the entire state and see if the resource is bound
  * anywhere. If it is, mark the relevant state as dirty. This is
@@ -1692,6 +1694,15 @@ fd_resource_create_with_modifiers(struct pipe_screen *pscreen,
 
       size = screen->layout_multiplanar_resource(rsc, uv_rsc);
    }
+
+   /* Android shows a linear dma-buf without a copy if it is as large as the
+    * gralloc buffer it is wrapped in. For some formats Qualcomm's gralloc
+    * makes that a multiple of 32 lines. Only the BO grows, not the layout.
+    */
+   if (debug_get_option_qcom_gralloc_size() && !uv_prsc &&
+       (tmpl->bind & PIPE_BIND_SHARED) && tmpl->target == PIPE_TEXTURE_2D &&
+       fd_resource_modifier(rsc) == DRM_FORMAT_MOD_LINEAR)
+      size = MAX2(size, fd_resource_pitch(rsc, 0) * align(prsc->height0, 32));
 
    realloc_bo(rsc, size);
    if (!rsc->bo)
