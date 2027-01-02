@@ -725,6 +725,15 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
 #else
       false;
 #endif
+   /* Keep the X11 SHM backend when opting into native Wayland presentation. */
+   const bool wayland_dmabuf =
+#if defined(HAVE_PAN_KMOD_KBASE) && defined(VK_USE_PLATFORM_WAYLAND_KHR)
+      uses_kbase && !kbase_dmabuf &&
+      debug_get_bool_option("PANVK_KBASE_WAYLAND_DMABUF", false) &&
+      kbase_kmod_supports_dmabuf(physical_device->kmod.dev);
+#else
+      false;
+#endif
    VkResult result;
 
    result = wsi_device_init(&physical_device->wsi_device,
@@ -733,6 +742,7 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
                             &instance->drirc.options,
                             &(struct wsi_device_options){
                                .sw_device = uses_kbase && !kbase_dmabuf,
+                               .wayland_dmabuf_with_cpu_sync = wayland_dmabuf,
                                /* Only the raw-FD DRI3 path asks for the
                                 * fourth image when the server is Xwayland. */
                                .extra_xwayland_image =
@@ -754,7 +764,8 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
     * Termux:X11/Winlator private raw-FD modifier instead of DRM modifiers.
     */
    physical_device->wsi_device.supports_modifiers =
-      !uses_kbase || (kbase_dmabuf && !kbase_raw_dri3);
+      !uses_kbase || (kbase_dmabuf && !kbase_raw_dri3) ||
+      physical_device->wsi_device.wayland.dmabuf_with_cpu_sync;
    physical_device->wsi_device.can_present_on_device =
       panvk_can_present_on_device;
 

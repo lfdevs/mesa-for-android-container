@@ -2496,6 +2496,19 @@ i915 driver environment variables
 
    Dump all commands going to the hardware.
 
+PanVK driver environment variables
+----------------------------------
+
+.. envvar:: PANVK_KBASE_WAYLAND_DMABUF
+
+   Set to ``1`` to present dma-buf swapchain images on Wayland with the kbase
+   backend. PanVK waits for rendering to finish before committing each image
+   and for the dma-buf's readers before reusing a released image. This option
+   requires shareable kbase allocations and compatible compositor formats.
+   It defaults to off and applies with the default kbase X11 transport
+   (MIT-SHM). Wayland uses shared memory when the compositor does not
+   advertise the dma-buf protocol or usable formats.
+
 Turnip driver environment variables
 -----------------------------------
 

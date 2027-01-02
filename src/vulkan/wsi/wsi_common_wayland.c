@@ -1601,11 +1601,11 @@ wsi_wl_display_finish(struct wsi_wl_display *display)
 }
 
 static VkResult
-wsi_wl_display_init(struct wsi_wayland *wsi_wl,
-                    struct wsi_wl_display *display,
-                    struct wl_display *wl_display,
-                    bool get_format_list, bool sw,
-                    const char *queue_name)
+wsi_wl_display_init_transport(struct wsi_wayland *wsi_wl,
+                              struct wsi_wl_display *display,
+                              struct wl_display *wl_display,
+                              bool get_format_list, bool sw,
+                              const char *queue_name)
 {
    VkResult result = VK_SUCCESS;
    memset(display, 0, sizeof(*display));
@@ -1645,8 +1645,8 @@ wsi_wl_display_init(struct wsi_wayland *wsi_wl,
    wl_registry_add_listener(registry, &registry_listener, display);
 
    /* Round-trip to get wl_shm and zwp_linux_dmabuf_v1 globals */
-   wl_display_roundtrip_queue(display->wl_display, display->queue);
-   if (!display->wl_dmabuf && !display->wl_shm) {
+   if (wl_display_roundtrip_queue(display->wl_display, display->queue) < 0 ||
+       (!display->wl_dmabuf && !display->wl_shm)) {
       result = VK_ERROR_SURFACE_LOST_KHR;
       goto fail_registry;
    }
@@ -1739,8 +1739,34 @@ fail:
 }
 
 static VkResult
+wsi_wl_display_init(struct wsi_wayland *wsi, struct wsi_wl_display *display,
+                    struct wl_display *wl_display, bool get_format_list,
+                    const char *queue_name)
+{
+   if (wsi->wsi->wayland.dmabuf_with_cpu_sync) {
+      VkResult result = wsi_wl_display_init_transport(wsi, display, wl_display,
+                                                      get_format_list, false, queue_name);
+      if (result == VK_SUCCESS) {
+         struct wsi_wl_format *format;
+         if (!get_format_list)
+            return VK_SUCCESS;
+         u_vector_foreach(format, &display->formats) {
+            if ((format->flags & (WSI_WL_FMT_ALPHA | WSI_WL_FMT_OPAQUE)) ==
+                (WSI_WL_FMT_ALPHA | WSI_WL_FMT_OPAQUE))
+               return VK_SUCCESS;
+         }
+         wsi_wl_display_finish(display);
+      } else if (result != VK_ERROR_SURFACE_LOST_KHR) {
+         return result;
+      }
+   }
+
+   return wsi_wl_display_init_transport(wsi, display, wl_display,
+                                         get_format_list, wsi->wsi->sw, queue_name);
+}
+
+static VkResult
 wsi_wl_display_create(struct wsi_wayland *wsi, struct wl_display *wl_display,
-                      bool sw,
                       struct wsi_wl_display **display_out)
 {
    struct wsi_wl_display *display =
@@ -1750,7 +1776,7 @@ wsi_wl_display_create(struct wsi_wayland *wsi, struct wl_display *wl_display,
       return VK_ERROR_OUT_OF_HOST_MEMORY;
 
    VkResult result = wsi_wl_display_init(wsi, display, wl_display, true,
-                                         sw, "mesa vk display queue");
+                                         "mesa vk display queue");
    if (result != VK_SUCCESS) {
       vk_free(wsi->alloc, display);
       return result;
@@ -1792,7 +1818,7 @@ wsi_GetPhysicalDeviceWaylandPresentationSupportKHR(VkPhysicalDevice physicalDevi
 
    struct wsi_wl_display display;
    VkResult ret = wsi_wl_display_init(wsi, &display, wl_display, false,
-                                      wsi_device->sw, "mesa presentation support query");
+                                      "mesa presentation support query");
    if (ret == VK_SUCCESS)
       wsi_wl_display_finish(&display);
 
@@ -1868,7 +1894,7 @@ wsi_wl_surface_get_capabilities(VkIcdSurfaceBase *icd_surface,
 
    if (!wsi_wl_surface->display) {
       if (wsi_wl_display_init(wsi, &temp_display, surface->display, true,
-                              wsi_device->sw, "mesa image count query"))
+                              "mesa image count query"))
          return VK_ERROR_SURFACE_LOST_KHR;
       display = &temp_display;
    }
@@ -1925,7 +1951,7 @@ wsi_wl_surface_check_presentation(VkIcdSurfaceBase *icd_surface,
    struct wsi_wl_display display;
 
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa check wp_presentation"))
+                           "mesa check wp_presentation"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    if (has_wp_presentation)
@@ -1959,7 +1985,7 @@ wsi_wl_surface_get_present_modes(VkIcdSurfaceBase *icd_surface,
 
    struct wsi_wl_display display;
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa present modes query"))
+                           "mesa present modes query"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    VkPresentModeKHR present_modes[WSI_WL_MAX_PRESENT_MODES];
@@ -2191,7 +2217,7 @@ wsi_wl_surface_get_formats(VkIcdSurfaceBase *icd_surface,
 
    struct wsi_wl_display display;
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa formats query"))
+                           "mesa formats query"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out,
@@ -2236,7 +2262,7 @@ wsi_wl_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
 
    struct wsi_wl_display display;
    if (wsi_wl_display_init(wsi, &display, surface->display, true,
-                           wsi_device->sw, "mesa formats2 query"))
+                           "mesa formats2 query"))
       return VK_ERROR_SURFACE_LOST_KHR;
 
    VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out,
@@ -2529,7 +2555,7 @@ static VkResult wsi_wl_surface_init(struct wsi_wl_surface *wsi_wl_surface,
       return VK_SUCCESS;
 
    result = wsi_wl_display_create(wsi, wsi_wl_surface->base.display,
-                                  wsi_device->sw, &wsi_wl_surface->display);
+                                  &wsi_wl_surface->display);
    if (result != VK_SUCCESS)
       goto fail;
 
@@ -2997,6 +3023,27 @@ wsi_wl_swapchain_acquire_next_image_explicit(struct wsi_swapchain *wsi_chain,
 }
 
 static VkResult
+wsi_wl_wait_for_dmabuf_readers(int fd, const struct timespec *deadline,
+                              uint64_t timeout)
+{
+   struct pollfd buffer = { .fd = fd, .events = POLLOUT };
+   struct timespec now, remaining;
+   int ret;
+   do {
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      timespec_sub_saturate(&remaining, deadline, &now);
+      ret = ppoll(&buffer, 1, timeout == UINT64_MAX ? NULL : &remaining, NULL);
+   } while (ret < 0 && errno == EINTR);
+
+   if (ret < 0 || (buffer.revents & (POLLERR | POLLHUP | POLLNVAL)))
+      return VK_ERROR_SURFACE_LOST_KHR;
+   if (ret == 0)
+      return timeout ? VK_TIMEOUT : VK_NOT_READY;
+
+   return VK_SUCCESS;
+}
+
+static VkResult
 wsi_wl_swapchain_acquire_next_image_implicit(struct wsi_swapchain *wsi_chain,
                                              const VkAcquireNextImageInfoKHR *info,
                                              uint32_t *image_index)
@@ -3032,6 +3079,15 @@ wsi_wl_swapchain_acquire_next_image_implicit(struct wsi_swapchain *wsi_chain,
       for (uint32_t i = 0; i < chain->base.image_count; i++) {
          if (!chain->images[i].busy) {
             /* We found a non-busy image */
+            if (chain->buffer_type == WSI_WL_BUFFER_NATIVE &&
+                wsi_chain->wsi->wayland.dmabuf_with_cpu_sync) {
+               /* The compositor can still have a read fence on a released
+                * dma-buf. This driver does not rely on kernel implicit sync. */
+               VkResult result = wsi_wl_wait_for_dmabuf_readers(
+                  chain->images[i].base.dma_buf_fd, &end_time, info->timeout);
+               if (result != VK_SUCCESS)
+                  return result;
+            }
             *image_index = i;
             chain->images[i].busy = true;
             loader_wayland_buffer_set_flow(&chain->images[i].wayland_buffer, &flow);
@@ -3575,6 +3631,32 @@ wsi_wl_alloc_image_shm(struct wsi_image *imagew, unsigned size)
    return ptr;
 }
 
+struct dmabuf_buffer_create_result {
+   struct wl_buffer *buffer;
+   bool done;
+};
+
+static void
+dmabuf_buffer_created(void *data, struct zwp_linux_buffer_params_v1 *params,
+                      struct wl_buffer *buffer)
+{
+   struct dmabuf_buffer_create_result *result = data;
+   result->buffer = buffer;
+   result->done = true;
+}
+
+static void
+dmabuf_buffer_failed(void *data, struct zwp_linux_buffer_params_v1 *params)
+{
+   struct dmabuf_buffer_create_result *result = data;
+   result->done = true;
+}
+
+static const struct zwp_linux_buffer_params_v1_listener dmabuf_buffer_listener = {
+   .created = dmabuf_buffer_created,
+   .failed = dmabuf_buffer_failed,
+};
+
 static VkResult
 wsi_wl_image_init(struct wsi_wl_swapchain *chain,
                   struct wsi_wl_image *image,
@@ -3631,12 +3713,32 @@ wsi_wl_image_init(struct wsi_wl_swapchain *chain,
                                         image->base.drm_modifier & 0xffffffff);
       }
 
-      struct wl_buffer *buffer =
-         zwp_linux_buffer_params_v1_create_immed(params,
+      struct wl_buffer *buffer = NULL;
+      if (chain->base.wsi->wayland.dmabuf_with_cpu_sync) {
+         /* A compositor can reject an import even with a matching modifier.
+          * Ask for a reply so failure does not terminate the connection. */
+         struct dmabuf_buffer_create_result created = {0};
+         zwp_linux_buffer_params_v1_add_listener(params, &dmabuf_buffer_listener, &created);
+         zwp_linux_buffer_params_v1_create(params, chain->extent.width,
+                                            chain->extent.height, chain->drm_format, 0);
+         int ret = 0;
+         while (!created.done && ret >= 0)
+            ret = wl_display_dispatch_queue(display->wl_display, display->queue);
+         buffer = created.buffer;
+         if (ret < 0 || !buffer) {
+            if (buffer)
+               wl_buffer_destroy(buffer);
+            zwp_linux_buffer_params_v1_destroy(params);
+            wsi_destroy_image(&chain->base, &image->base);
+            return ret < 0 ? VK_ERROR_SURFACE_LOST_KHR : VK_ERROR_INITIALIZATION_FAILED;
+         }
+      } else {
+         buffer = zwp_linux_buffer_params_v1_create_immed(params,
                                                  chain->extent.width,
                                                  chain->extent.height,
                                                  chain->drm_format,
                                                  0);
+      }
       zwp_linux_buffer_params_v1_destroy(params);
       loader_wayland_wrap_buffer(&image->wayland_buffer, buffer);
 
@@ -3887,7 +3989,7 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
    struct wsi_drm_image_params drm_image_params;
    uint32_t num_drm_modifiers = 0;
    const uint64_t *drm_modifiers = NULL;
-   if (wsi_device->sw) {
+   if (wsi_wl_surface->display->sw) {
       cpu_image_params = (struct wsi_cpu_image_params) {
          .base.image_type = WSI_IMAGE_TYPE_CPU,
       };

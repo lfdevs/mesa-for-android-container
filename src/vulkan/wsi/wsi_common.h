@@ -202,6 +202,8 @@ struct wsi_device {
    struct {
       /* Don't use the commit-timing protocol for pacing */
       bool disable_timestamps;
+      /* Allow a software WSI device to use dma-bufs on Wayland. */
+      bool dmabuf_with_cpu_sync;
    } wayland;
 
    /*
@@ -291,6 +293,7 @@ typedef PFN_vkVoidFunction (VKAPI_PTR *WSI_FN_GetPhysicalDeviceProcAddr)(VkPhysi
 
 struct wsi_device_options {
    bool sw_device;
+   bool wayland_dmabuf_with_cpu_sync;
    bool extra_xwayland_image;
    bool emulate_24as32;
 };
