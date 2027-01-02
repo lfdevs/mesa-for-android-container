@@ -3278,7 +3278,15 @@ cleanup:
 EGLBoolean
 dri2_initialize_wayland(_EGLDisplay *disp)
 {
-   if (disp->Options.ForceSoftware)
+   /* Like X11, allow Kopper to use Vulkan WSI without a DRM render node.
+    * The wl_shm configs are available even if the compositor cannot name a
+    * DRM device, and Vulkan still chooses the hardware renderer.
+    */
+   const bool force_zink =
+      disp->Options.Zink && debug_get_bool_option("LIBGL_KOPPER_DRI2", false) &&
+      !debug_get_bool_option("LIBGL_KOPPER_DISABLE", false);
+
+   if (disp->Options.ForceSoftware || force_zink)
       return dri2_initialize_wayland_swrast(disp);
    else
       return dri2_initialize_wayland_drm(disp);

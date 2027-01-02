@@ -45,7 +45,8 @@ LibGL environment variables
 .. envvar:: LIBGL_KOPPER_DRI2
 
    if set to ``true``, allow loading Zink even if X11 does not support
-   explicit DRM format modifiers. In general, this should not be used
+   explicit DRM format modifiers, or if the Wayland compositor does not
+   provide a DRM render device. In general, this should not be used
    unless you know what you are doing. Some examples of "knowing what you
    are doing" include:
    - running xrdp
@@ -2494,6 +2495,19 @@ i915 driver environment variables
 .. envvar:: I915_DUMP_CMD
 
    Dump all commands going to the hardware.
+
+PanVK driver environment variables
+----------------------------------
+
+.. envvar:: PANVK_KBASE_WAYLAND_DMABUF
+
+   Set to ``1`` to present dma-buf swapchain images on Wayland with the kbase
+   backend. PanVK waits for rendering to finish before committing each image
+   and for the dma-buf's readers before reusing a released image. This option
+   requires shareable kbase allocations and compatible compositor formats.
+   It defaults to off and applies with the default kbase X11 transport
+   (MIT-SHM). Wayland uses shared memory when the compositor does not
+   advertise the dma-buf protocol or usable formats.
 
 Turnip driver environment variables
 -----------------------------------

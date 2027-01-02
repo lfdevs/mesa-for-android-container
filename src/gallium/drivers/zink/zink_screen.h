@@ -156,6 +156,8 @@ VkSemaphore
 zink_create_exportable_semaphore(struct zink_screen *screen);
 VkSemaphore
 zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_resource *res, bool write);
+void
+zink_screen_wait_dmabuf(struct zink_screen *screen, struct zink_resource *res, bool write);
 bool
 zink_screen_import_dmabuf_semaphore(struct zink_screen *screen, struct zink_resource *res, VkSemaphore sem, bool write);
 

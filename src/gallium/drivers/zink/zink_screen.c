@@ -56,6 +56,7 @@
 #ifdef HAVE_LIBDRM
 #include <xf86drm.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #ifdef MAJOR_IN_MKDEV
 #include <sys/mkdev.h>
@@ -798,9 +799,22 @@ zink_init_screen_caps(struct zink_screen *screen)
    caps->fence_signal =
       screen->info.have_KHR_external_semaphore_fd ||
       screen->info.have_KHR_external_semaphore_win32;
-   caps->native_fence_fd =
-      screen->instance_info->have_KHR_external_semaphore_capabilities &&
-      screen->info.have_KHR_external_semaphore_fd;
+   if (screen->info.have_KHR_external_semaphore_fd &&
+       VKSCR(GetPhysicalDeviceExternalSemaphoreProperties)) {
+      const VkPhysicalDeviceExternalSemaphoreInfo info = {
+         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+         .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+      };
+      VkExternalSemaphoreProperties props = {
+         .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
+      };
+      const VkExternalSemaphoreFeatureFlags required =
+         VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT |
+         VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT;
+
+      VKSCR(GetPhysicalDeviceExternalSemaphoreProperties)(screen->pdev, &info, &props);
+      caps->native_fence_fd = (props.externalSemaphoreFeatures & required) == required;
+   }
    caps->resource_from_user_memory = screen->info.have_EXT_external_memory_host;
 
    caps->surface_reinterpret_blocks =
@@ -2588,6 +2602,24 @@ zink_resource_get_dma_buf(struct zink_screen *screen, struct zink_resource *res)
 }
 #endif
 
+void
+zink_screen_wait_dmabuf(struct zink_screen *screen, struct zink_resource *res, bool write)
+{
+#if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
+   int fd = zink_resource_get_dma_buf(screen, res);
+   if (fd < 0)
+      return;
+
+   /* POLLIN waits for writes. POLLOUT also waits for readers. */
+   struct pollfd fence = { .fd = fd, .events = write ? POLLOUT : POLLIN };
+   int ret;
+   do {
+      ret = poll(&fence, 1, -1);
+   } while (ret < 0 && errno == EINTR);
+   close(fd);
+#endif
+}
+
 /* Returns a semaphore that signals once the dma-buf can be accessed: after
  * its write fences for a read, or after all of its fences for a write.
  */
@@ -2596,10 +2628,6 @@ zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
 {
    VkSemaphore sem = VK_NULL_HANDLE;
 #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
-   static bool no_dma_buf_sync_file = false;
-   if (no_dma_buf_sync_file)
-      return sem;
-
    struct dma_buf_export_sync_file export = {
       .flags = write ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ,
       .fd = -1,
@@ -2613,17 +2641,14 @@ zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
 
    int ret = drmIoctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &export);
    close(fd);
-   if (ret) {
-      if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
-         no_dma_buf_sync_file = true;
-         return VK_NULL_HANDLE;
-      } else {
-         mesa_loge("MESA: failed to import sync file '%s'", strerror(errno));
-         return VK_NULL_HANDLE;
-      }
-   }
+   if (ret)
+      return VK_NULL_HANDLE;
 
    sem = zink_create_exportable_semaphore(screen);
+   if (!sem) {
+      close(export.fd);
+      return VK_NULL_HANDLE;
+   }
 
    const VkImportSemaphoreFdInfoKHR sdi = {
       .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
@@ -2649,10 +2674,6 @@ bool
 zink_screen_import_dmabuf_semaphore(struct zink_screen *screen, struct zink_resource *res, VkSemaphore sem, bool write)
 {
 #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
-   static bool no_dma_buf_sync_file = false;
-   if (no_dma_buf_sync_file)
-      return sem;
-
    const VkSemaphoreGetFdInfoKHR get_fd_info = {
       .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
       .semaphore = sem,
@@ -2660,9 +2681,11 @@ zink_screen_import_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
    };
    int sync_file_fd = -1;
    VkResult result = VKSCR(GetSemaphoreFdKHR)(screen->dev, &get_fd_info, &sync_file_fd);
-   if (result != VK_SUCCESS) {
+   if (result != VK_SUCCESS)
       return false;
-   }
+   /* A successful SYNC_FD export can represent an already-signaled fence. */
+   if (sync_file_fd == -1)
+      return true;
 
    bool ret = false;
    int fd = zink_resource_get_dma_buf(screen, res);
@@ -2671,15 +2694,7 @@ zink_screen_import_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
          .flags = write ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ,
          .fd = sync_file_fd,
       };
-      int ioctl_ret = drmIoctl(fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import);
-      if (ioctl_ret) {
-         if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
-            no_dma_buf_sync_file = true;
-            ret = true;
-         } else {
-            ret = true;
-         }
-      }
+      ret = drmIoctl(fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import) == 0;
       close(fd);
    }
    close(sync_file_fd);
